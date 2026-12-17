@@ -29,6 +29,7 @@ export interface Company {
   website: string;
   socialLinksJson: string;
   logoUrl: string;
+  appIconUrl?: string;
   bankInfoJson: string;
   pixKey: string;
   pixConfigJson?: string;

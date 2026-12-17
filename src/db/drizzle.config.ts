@@ -1,12 +1,12 @@
 import { defineConfig } from 'drizzle-kit';
 import * as dotenv from 'dotenv';
+import { resolvePostgresConnectionUrl } from './resolveDbUrl.ts';
 
 dotenv.config();
 
 const connectionUrl =
-  process.env['DATABASE_URL'] ||
-  process.env['POSTGRES_URL'] ||
-  process.env['POSTGRES_URL_NON_POOLING'];
+  process.env['POSTGRES_URL_NON_POOLING'] ||
+  resolvePostgresConnectionUrl();
 
 function resolveCredentials() {
   if (connectionUrl) {

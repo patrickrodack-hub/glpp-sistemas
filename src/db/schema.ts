@@ -28,6 +28,7 @@ export const companies = pgTable('companies', {
   website: text('website').notNull().default(''),
   socialLinksJson: text('social_links_json').notNull().default('{}'),
   logoUrl: text('logo_url').notNull().default(''),
+  appIconUrl: text('app_icon_url').notNull().default(''),
   bankInfoJson: text('bank_info_json').notNull().default('{}'),
   pixKey: text('pix_key').notNull().default(''),
   pixConfigJson: text('pix_config_json').notNull().default('{}'),

@@ -22,10 +22,13 @@ export async function logOut(): Promise<void> {
 export async function loginWithCredentials(
   username: string,
   password: string,
+  tenantId?: number,
 ): Promise<{ token: string; user: DbUser }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (tenantId && tenantId > 0) headers['x-tenant-id'] = String(tenantId);
   const res = await fetch('/api/auth/login', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify({ username: username.trim(), password }),
   });
   const data = await res.json().catch(() => ({}));
@@ -36,15 +39,20 @@ export async function loginWithCredentials(
   return { token: data.token, user: data.user };
 }
 
-export async function registerCustomerAccount(payload: {
-  name: string;
-  username: string;
-  password: string;
-  phone?: string;
-}): Promise<{ token: string; user: DbUser }> {
+export async function registerCustomerAccount(
+  payload: {
+    name: string;
+    username: string;
+    password: string;
+    phone?: string;
+  },
+  tenantId?: number,
+): Promise<{ token: string; user: DbUser }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (tenantId && tenantId > 0) headers['x-tenant-id'] = String(tenantId);
   const res = await fetch('/api/auth/register', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers,
     body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => ({}));

@@ -1,6 +1,7 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool, type PoolConfig } from 'pg';
 import * as schema from './schema.ts';
+import { resolvePostgresConnectionUrl } from './resolveDbUrl.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
@@ -8,10 +9,7 @@ declare global {
 
 function buildPoolConfig(): PoolConfig {
   const isVercel = process.env['VERCEL'] === '1';
-  const connectionString =
-    process.env['DATABASE_URL'] ||
-    process.env['POSTGRES_URL'] ||
-    process.env['POSTGRES_PRISMA_URL'];
+  const connectionString = resolvePostgresConnectionUrl();
 
   if (connectionString) {
     const isLocalUrl =

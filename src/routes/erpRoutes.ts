@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
+import { isDatabaseConfigured } from '../db/resolveDbUrl.ts';
 import {
   auditLogs,
   budgetPlans,
@@ -33,6 +34,7 @@ import {
   optionalAuth,
   requireAuth,
   requireRole,
+  resolveTenantId,
   sanitizeUser,
   signSessionToken,
   verifyPassword,
@@ -102,13 +104,194 @@ function mapProductionStageToOrderStatus(stage: string): string {
   }
 }
 
+const MAX_DATA_URI_LENGTH = 900_000; // ~650KB decoded raster image
+const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return (
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h === '0.0.0.0' ||
+    h === '::1' ||
+    h === '169.254.169.254' ||
+    h.startsWith('10.') ||
+    h.startsWith('192.168.') ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+  );
+}
+
+function sanitizeBrandImageUrl(raw: unknown): string {
+  const val = String(raw ?? '').trim();
+  if (!val) return '';
+  if (val.startsWith('data:')) {
+    if (val.length > MAX_DATA_URI_LENGTH) {
+      throw new Error('A imagem enviada excede o limite de tamanho permitido. Escolha uma imagem menor.');
+    }
+    if (!SAFE_DATA_IMAGE_RE.test(val)) {
+      throw new Error('Formato de imagem inválido. Utilize PNG, JPG, WEBP ou GIF.');
+    }
+    return val;
+  }
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('A URL da imagem deve começar com https:// ou http://.');
+    }
+    if (isPrivateOrLoopbackHost(parsed.hostname)) {
+      throw new Error('URL de imagem inválida ou endereço de rede local não permitido.');
+    }
+    return parsed.toString();
+  } catch (err: any) {
+    throw new Error(err?.message || 'URL de imagem inválida. Informe uma URL https:// válida ou carregue do computador.');
+  }
+}
+
 // ============================================================
-// 1. PUBLIC BOOTSTRAP & STOREFRONT CATALOG
+// 1. PUBLIC BOOTSTRAP, DYNAMIC TENANT ICON & PWA MANIFEST
 // ============================================================
+erpRouter.get('/company/icon', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    if (!isDatabaseConfigured()) {
+      res.redirect(302, '/pwa-512x512.png');
+      return;
+    }
+    if (req.requestedTenantNotFound) {
+      res.status(404).end();
+      return;
+    }
+    const tenantId = req.tenantId ?? (await ensureInitialSeed());
+    const [company] = await db
+      .select({ appIconUrl: companies.appIconUrl, logoUrl: companies.logoUrl })
+      .from(companies)
+      .where(eq(companies.id, tenantId))
+      .limit(1);
+
+    const iconSource = (company?.appIconUrl || company?.logoUrl || '').trim();
+    if (!iconSource) {
+      res.redirect(302, '/pwa-512x512.png');
+      return;
+    }
+
+    const dataMatch = iconSource.match(/^data:image\/(png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/i);
+    if (dataMatch) {
+      const ext = dataMatch[1].toLowerCase() === 'jpg' ? 'jpeg' : dataMatch[1].toLowerCase();
+      const buf = Buffer.from(dataMatch[2], 'base64');
+      res.setHeader('Content-Type', `image/${ext}`);
+      res.setHeader('Cache-Control', 'public, max-age=300');
+      res.send(buf);
+      return;
+    }
+
+    try {
+      const parsed = new URL(iconSource);
+      if (
+        (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+        !isPrivateOrLoopbackHost(parsed.hostname)
+      ) {
+        res.redirect(302, parsed.toString());
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+
+    res.redirect(302, '/pwa-512x512.png');
+  } catch (err) {
+    console.error('[Company Icon Error]', err);
+    res.redirect(302, '/pwa-512x512.png');
+  }
+});
+
+erpRouter.get('/manifest.webmanifest', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const defaultManifest = {
+      id: '/',
+      name: 'ERP & Loja Virtual',
+      short_name: 'ERP',
+      description: 'Plataforma ERP e Loja Virtual',
+      theme_color: '#111317',
+      background_color: '#FAF9F7',
+      display: 'standalone',
+      start_url: '/',
+      scope: '/',
+      icons: [
+        { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+        { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+        { src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+      ],
+    };
+
+    if (!isDatabaseConfigured() || req.requestedTenantNotFound) {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.json(defaultManifest);
+      return;
+    }
+
+    const tenantId = req.tenantId ?? (await ensureInitialSeed());
+    const [company] = await db
+      .select()
+      .from(companies)
+      .where(eq(companies.id, tenantId))
+      .limit(1);
+
+    if (!company) {
+      res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+      res.json(defaultManifest);
+      return;
+    }
+
+    const versionTag = company.updatedAt
+      ? Math.floor(new Date(company.updatedAt).getTime() / 1000)
+      : company.id;
+    const iconEndpoint = `/api/company/icon?tenantId=${company.id}&v=${versionTag}`;
+    const hasCustomIcon = Boolean((company.appIconUrl || company.logoUrl || '').trim());
+    const brandName = company.tradeName || company.legalName || `Empresa #${company.id}`;
+    const shortName = brandName.length > 14 ? brandName.slice(0, 14).trim() : brandName;
+    const startUrl = `/?tenant=${company.id}`;
+
+    res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.json({
+      id: startUrl,
+      name: brandName,
+      short_name: shortName,
+      description: `${brandName} — Loja Virtual, Portal do Cliente e ERP`,
+      theme_color: company.primaryColor || '#111317',
+      background_color: '#FAF9F7',
+      display: 'standalone',
+      start_url: startUrl,
+      scope: '/',
+      icons: hasCustomIcon
+        ? [
+            { src: iconEndpoint, sizes: '192x192', type: 'image/png', purpose: 'any' },
+            { src: iconEndpoint, sizes: '512x512', type: 'image/png', purpose: 'any' },
+            { src: iconEndpoint, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+          ]
+        : defaultManifest.icons,
+    });
+  } catch (err) {
+    console.error('[Dynamic Manifest Error]', err);
+    res.status(500).json({ error: 'Falha ao gerar manifesto da empresa.' });
+  }
+});
 erpRouter.get('/bootstrap', optionalAuth, async (req: AuthRequest, res) => {
   try {
+    if (!isDatabaseConfigured()) {
+      res.status(503).json({
+        error:
+          'Banco de dados não configurado neste servidor. Na Vercel, conecte um banco PostgreSQL (Neon/Supabase em Storage) ou adicione DATABASE_URL em Environment Variables e faça Redeploy.',
+      });
+      return;
+    }
+    if (req.requestedTenantNotFound) {
+      res.status(404).json({
+        error: 'Empresa não encontrada para o ID SaaS informado no banco de dados.',
+      });
+      return;
+    }
     const seededTenantId = await ensureInitialSeed();
-    const tenantId = req.tenantId ?? seededTenantId;
+    const tenantId = req.tenantId && req.tenantId > 0 ? req.tenantId : seededTenantId;
     await ensureDefaultStaffUsers(tenantId);
 
     const [company] = await db
@@ -116,6 +299,11 @@ erpRouter.get('/bootstrap', optionalAuth, async (req: AuthRequest, res) => {
       .from(companies)
       .where(eq(companies.id, tenantId))
       .limit(1);
+
+    if (!company) {
+      res.status(404).json({ error: 'Cadastro da empresa não encontrado para este ID.' });
+      return;
+    }
 
     const allCats = await db
       .select()
@@ -162,8 +350,10 @@ erpRouter.get('/bootstrap', optionalAuth, async (req: AuthRequest, res) => {
 
 erpRouter.post('/auth/login', async (req: AuthRequest, res) => {
   try {
-    const tenantId = await ensureInitialSeed();
-    await ensureDefaultStaffUsers(tenantId);
+    const defaultTenantId = await ensureInitialSeed();
+    const requestedTenantId = await resolveTenantId(req);
+    const activeTenantId = requestedTenantId > 0 ? requestedTenantId : defaultTenantId;
+    await ensureDefaultStaffUsers(activeTenantId);
 
     const rawUsername = String(req.body?.username ?? '').trim();
     const password = String(req.body?.password ?? '');
@@ -172,18 +362,22 @@ erpRouter.post('/auth/login', async (req: AuthRequest, res) => {
       return;
     }
 
-    const foundRows = await db
+    // Prefer user belonging to the identified SaaS tenant first (or super_admin)
+    const candidateRows = await db
       .select()
       .from(users)
-      .where(sql`lower(${users.username}) = lower(${rawUsername})`)
-      .limit(1);
+      .where(sql`lower(${users.username}) = lower(${rawUsername})`);
 
-    if (foundRows.length === 0) {
+    if (candidateRows.length === 0) {
       res.status(401).json({ error: 'Usuário ou senha inválidos.' });
       return;
     }
 
-    const row = foundRows[0];
+    const row =
+      candidateRows.find((u) => u.tenantId === activeTenantId) ||
+      candidateRows.find((u) => u.role === 'super_admin') ||
+      candidateRows[0];
+
     if (!row.active) {
       res.status(403).json({ error: 'Este usuário está desativado. Contate o administrador.' });
       return;
@@ -195,12 +389,18 @@ erpRouter.post('/auth/login', async (req: AuthRequest, res) => {
     }
 
     const safeUser = sanitizeUser(row);
-    await ensureCustomerForUser(safeUser, tenantId);
+    const effectiveTenantId =
+      safeUser.role === 'super_admin' ? activeTenantId : safeUser.tenantId ?? activeTenantId;
+    await ensureCustomerForUser(safeUser, effectiveTenantId);
     const token = signSessionToken(safeUser);
 
-    req.tenantId = safeUser.tenantId ?? tenantId;
+    req.tenantId = effectiveTenantId;
     req.dbUser = safeUser;
-    await logAudit(req, 'LOGIN_SUCCESS', 'users', safeUser.id, { username: safeUser.username, role: safeUser.role });
+    await logAudit(req, 'LOGIN_SUCCESS', 'users', safeUser.id, {
+      username: safeUser.username,
+      role: safeUser.role,
+      tenantId: effectiveTenantId,
+    });
 
     res.json({ token, user: safeUser });
   } catch (err) {
@@ -210,7 +410,13 @@ erpRouter.post('/auth/login', async (req: AuthRequest, res) => {
 
 erpRouter.post('/auth/register', async (req: AuthRequest, res) => {
   try {
-    const tenantId = await ensureInitialSeed();
+    const defaultTenantId = await ensureInitialSeed();
+    const resolvedTenantId = await resolveTenantId(req);
+    if (req.requestedTenantNotFound || resolvedTenantId <= 0) {
+      res.status(404).json({ error: 'ID da empresa não encontrado para criar esta conta.' });
+      return;
+    }
+    const tenantId = resolvedTenantId || defaultTenantId;
     await ensureDefaultStaffUsers(tenantId);
 
     const name = String(req.body?.name ?? '').trim();
@@ -408,6 +614,17 @@ erpRouter.put(
     try {
       const tenantId = req.tenantId!;
       const b = req.body;
+
+      let validatedLogoUrl = '';
+      let validatedAppIconUrl = '';
+      try {
+        validatedLogoUrl = sanitizeBrandImageUrl(b.logoUrl);
+        validatedAppIconUrl = sanitizeBrandImageUrl(b.appIconUrl);
+      } catch (imgErr: any) {
+        res.status(400).json({ error: imgErr.message || 'Imagem inválida.' });
+        return;
+      }
+
       const [updated] = await db
         .update(companies)
         .set({
@@ -428,7 +645,8 @@ erpRouter.put(
             typeof b.socialLinks === 'object'
               ? JSON.stringify(b.socialLinks)
               : String(b.socialLinksJson ?? '{}'),
-          logoUrl: String(b.logoUrl ?? ''),
+          logoUrl: validatedLogoUrl,
+          appIconUrl: validatedAppIconUrl,
           bankInfoJson:
             typeof b.bankInfo === 'object'
               ? JSON.stringify(b.bankInfo)
@@ -458,7 +676,11 @@ erpRouter.put(
         .where(eq(companies.id, tenantId))
         .returning();
 
-      await logAudit(req, 'UPDATE_COMPANY', 'companies', tenantId, { tradeName: updated?.tradeName });
+      await logAudit(req, 'UPDATE_COMPANY', 'companies', tenantId, {
+        tradeName: updated?.tradeName,
+        hasLogo: Boolean(validatedLogoUrl),
+        hasAppIcon: Boolean(validatedAppIconUrl),
+      });
       res.json({ company: updated });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao salvar configurações da empresa.');

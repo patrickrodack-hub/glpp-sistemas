@@ -59,6 +59,7 @@ export interface DbUser {
 export interface AuthRequest extends Request {
   dbUser?: DbUser;
   tenantId?: number;
+  requestedTenantNotFound?: boolean;
 }
 
 // Runtime signing secret (env var or ephemeral CSPRNG secret — never a hardcoded literal)
@@ -314,28 +315,53 @@ export async function ensureDefaultStaffUsers(tenantId?: number): Promise<void> 
 }
 
 export async function resolveTenantId(req: AuthRequest): Promise<number> {
+  // Strict SaaS isolation: authenticated non-super_admin users are ALWAYS locked to their own tenant ID
+  if (req.dbUser && req.dbUser.role !== 'super_admin' && req.dbUser.tenantId) {
+    return req.dbUser.tenantId;
+  }
+
   const headerTenant = req.headers['x-tenant-id'];
-  const queryTenant = req.query['tenantId'];
-  const requestedRaw =
+  const headerSlug = req.headers['x-tenant-slug'];
+  const queryTenant = req.query['tenantId'] ?? req.query['tenant'];
+  const querySlug = req.query['empresa'] ?? req.query['slug'];
+
+  const requestedIdRaw =
     typeof headerTenant === 'string'
-      ? headerTenant
+      ? headerTenant.trim()
       : typeof queryTenant === 'string'
-        ? queryTenant
+        ? queryTenant.trim()
         : undefined;
 
-  if (requestedRaw) {
-    const parsed = Number.parseInt(requestedRaw, 10);
+  const requestedSlugRaw =
+    typeof headerSlug === 'string'
+      ? headerSlug.trim().toLowerCase()
+      : typeof querySlug === 'string'
+        ? querySlug.trim().toLowerCase()
+        : undefined;
+
+  if (requestedIdRaw) {
+    const parsed = Number.parseInt(requestedIdRaw, 10);
     if (Number.isInteger(parsed) && parsed > 0) {
-      if (req.dbUser && req.dbUser.role !== 'super_admin' && req.dbUser.tenantId) {
-        return req.dbUser.tenantId;
-      }
       const found = await db
         .select({ id: companies.id })
         .from(companies)
         .where(eq(companies.id, parsed))
         .limit(1);
       if (found.length > 0) return found[0].id;
+      req.requestedTenantNotFound = true;
+      return -1;
     }
+  }
+
+  if (requestedSlugRaw) {
+    const foundBySlug = await db
+      .select({ id: companies.id })
+      .from(companies)
+      .where(sql`lower(${companies.slug}) = ${requestedSlugRaw}`)
+      .limit(1);
+    if (foundBySlug.length > 0) return foundBySlug[0].id;
+    req.requestedTenantNotFound = true;
+    return -1;
   }
 
   if (req.dbUser?.tenantId) {

@@ -5,7 +5,9 @@ import type { DbUser } from '../types.ts';
 
 interface AuthModalProps {
   mode: 'admin' | 'customer';
+  tenantId: number;
   companyName: string;
+  logoUrl?: string;
   brandPrimary: string;
   onClose: () => void;
   onSuccess: (user: DbUser, targetMode: 'admin' | 'customer') => Promise<void>;
@@ -13,7 +15,9 @@ interface AuthModalProps {
 
 export const AuthModal: React.FC<AuthModalProps> = ({
   mode,
+  tenantId,
   companyName,
+  logoUrl,
   brandPrimary,
   onClose,
   onSuccess,
@@ -31,7 +35,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setError('');
     setSubmitting(true);
     try {
-      const { user } = await loginWithCredentials(username, password);
+      const { user } = await loginWithCredentials(username, password, tenantId);
       if (mode === 'admin' && user.role === 'cliente') {
         setError('Esta conta possui perfil de Cliente e não tem permissão para o Módulo Administrativo.');
         setSubmitting(false);
@@ -50,12 +54,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({
     setError('');
     setSubmitting(true);
     try {
-      const { user } = await registerCustomerAccount({
-        name,
-        username,
-        password,
-        phone,
-      });
+      const { user } = await registerCustomerAccount(
+        {
+          name,
+          username,
+          password,
+          phone,
+        },
+        tenantId,
+      );
       await onSuccess(user, 'customer');
     } catch (err: any) {
       setError(err.message || 'Não foi possível concluir o cadastro.');
@@ -71,15 +78,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         {/* Header */}
         <div className="px-6 py-5 border-b border-zinc-100 flex items-start justify-between gap-4 bg-[#FAF9F7]">
           <div className="flex items-start gap-3">
-            <div
-              className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0"
-              style={{ backgroundColor: mode === 'admin' ? '#111317' : brandPrimary }}
-            >
-              {mode === 'admin' ? <ShieldCheck className="w-5 h-5" /> : <User className="w-5 h-5" />}
-            </div>
+            {logoUrl ? (
+              <div className="w-10 h-10 rounded-xl bg-white border border-zinc-200 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                <img src={logoUrl} alt={companyName || 'Logo'} className="max-w-full max-h-full object-contain" />
+              </div>
+            ) : (
+              <div
+                className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0"
+                style={{ backgroundColor: mode === 'admin' ? '#111317' : brandPrimary }}
+              >
+                {mode === 'admin' ? <ShieldCheck className="w-5 h-5" /> : <User className="w-5 h-5" />}
+              </div>
+            )}
             <div>
               <h2 className="font-display text-lg font-bold text-zinc-900">
-                {mode === 'admin' ? 'Módulo Administrativo (ERP)' : `Acesso do Cliente · ${companyName}`}
+                {mode === 'admin'
+                  ? 'Módulo Administrativo (ERP)'
+                  : companyName
+                    ? `Acesso do Cliente · ${companyName}`
+                    : 'Acesso do Cliente'}
               </h2>
               <p className="text-xs text-zinc-500 mt-0.5">
                 {mode === 'admin'

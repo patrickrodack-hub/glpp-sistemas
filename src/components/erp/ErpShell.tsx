@@ -226,21 +226,31 @@ export const ErpShell: React.FC<ErpShellProps> = ({
           }`}
         >
           <div className="flex items-center gap-2.5 min-w-0">
-            <span
-              className="w-8 h-8 rounded-xl flex items-center justify-center text-white text-xs font-extrabold shrink-0 shadow-md"
-              style={{
-                background: `linear-gradient(135deg, ${brandColor}, #1E293B)`,
-              }}
-            >
-              {(company?.tradeName || 'G').slice(0, 1).toUpperCase()}
-            </span>
+            {company?.logoUrl ? (
+              <div className="w-8 h-8 rounded-xl bg-white/95 border border-white/25 p-1 flex items-center justify-center shrink-0 shadow-md overflow-hidden">
+                <img
+                  src={company.logoUrl}
+                  alt={company.tradeName || 'Logo'}
+                  className="max-w-full max-h-full object-contain"
+                />
+              </div>
+            ) : (
+              <span
+                className="w-8 h-8 rounded-xl flex items-center justify-center text-white text-xs font-extrabold shrink-0 shadow-md"
+                style={{
+                  background: `linear-gradient(135deg, ${brandColor}, #1E293B)`,
+                }}
+              >
+                {(company?.tradeName || 'E').slice(0, 1).toUpperCase()}
+              </span>
+            )}
             {!sidebarCollapsed && (
               <span
                 className={`font-display font-bold text-sm truncate tracking-tight ${
                   isLightAdaptiveSidebar ? 'text-slate-900' : 'text-white'
                 }`}
               >
-                {company?.tradeName || 'GrafikaOS'}
+                {company?.tradeName || company?.legalName || `Empresa #${activeTenantId}`}
               </span>
             )}
           </div>
@@ -565,7 +575,18 @@ export const ErpShell: React.FC<ErpShellProps> = ({
           <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs" onClick={() => setMobileMenuOpen(false)} />
           <div className="relative w-72 max-w-[85vw] erp-glass-sidebar text-slate-200 flex flex-col h-full z-10 border-r border-white/10">
             <div className="h-14 px-4 flex items-center justify-between border-b border-white/10">
-              <span className="font-display font-bold text-sm text-white">{company?.tradeName}</span>
+              <div className="flex items-center gap-2 min-w-0">
+                {company?.logoUrl && (
+                  <img
+                    src={company.logoUrl}
+                    alt={company.tradeName || 'Logo'}
+                    className="w-6 h-6 rounded-md bg-white/95 object-contain p-0.5 shrink-0"
+                  />
+                )}
+                <span className="font-display font-bold text-sm text-white truncate">
+                  {company?.tradeName || company?.legalName || `Empresa #${activeTenantId}`}
+                </span>
+              </div>
               <button type="button" onClick={() => setMobileMenuOpen(false)} className="text-slate-400 hover:text-white p-1">
                 <X className="w-5 h-5" />
               </button>

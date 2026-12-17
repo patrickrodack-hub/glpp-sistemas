@@ -31,6 +31,7 @@ import {
 } from '../../lib/pdfExport.ts';
 import { getCompanyPixConfig, PIX_KEY_TYPE_LABELS } from '../../lib/pix.ts';
 import { PixPaymentCard, PixPaymentModal } from '../PixPaymentCard.tsx';
+import { BrandImagePicker } from './BrandImagePicker.tsx';
 import type {
   BudgetComparisonRow,
   Company,
@@ -727,7 +728,8 @@ export const CompanySettingsModule: React.FC<{
         whatsapp: company.whatsapp,
         email: company.email,
         website: company.website,
-        logoUrl: company.logoUrl,
+        logoUrl: company.logoUrl || '',
+        appIconUrl: company.appIconUrl || '',
         pixKey: pix.pixKey || company.pixKey || '',
         pixEnabled: pix.enabled,
         pixKeyType: pix.pixKeyType,
@@ -776,13 +778,16 @@ export const CompanySettingsModule: React.FC<{
         },
       }),
     });
-    if (res.ok) {
-      setMsg(
-        'Dados da empresa, identidade visual e configuração completa do PIX aplicados automaticamente em todo o ERP, Loja Virtual, Portal do Cliente e PDFs.',
-      );
-      await onRefreshBootstrap();
-    }
-    setSaving(false);
+      if (res.ok) {
+        setMsg(
+          'Dados da empresa, logotipo, ícone do navegador/app (PC, Android e iOS) e PIX aplicados automaticamente para este ID SaaS.',
+        );
+        await onRefreshBootstrap();
+      } else {
+        const errJson = await res.json().catch(() => ({}));
+        setMsg(errJson.error || 'Não foi possível salvar os dados da empresa.');
+      }
+      setSaving(false);
   };
 
   const handleDemoAction = async (action: 'clear' | 'seed') => {
@@ -834,8 +839,56 @@ export const CompanySettingsModule: React.FC<{
         </div>
       )}
 
+      {/* Identificação SaaS Isolada do Banco */}
+      {company && (
+        <div className="rounded-xl erp-glass-card px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 text-white px-2.5 py-1 font-mono-num font-bold">
+              ID SaaS #{company.id}
+            </span>
+            <span className="text-slate-600">
+              Ambiente isolado: somente os dados cadastrados para <strong>{company.tradeName}</strong> (slug:{' '}
+              <span className="font-mono-num">{company.slug}</span>) são exibidos e salvos neste ID.
+            </span>
+          </div>
+          <span className="font-mono-num text-[11px] text-slate-500">
+            Link exclusivo: <strong className="text-slate-800">{`/?tenant=${company.id}`}</strong>
+          </span>
+        </div>
+      )}
+
       <form onSubmit={handleSave} className="space-y-6">
-        {/* Bloco 1: Dados Cadastrais & Identidade */}
+        {/* Bloco 1: Logotipo da Empresa & Ícone do Sistema (PC, Android e iOS) */}
+        <div className="rounded-xl border border-zinc-200 bg-white p-6 space-y-4">
+          <div>
+            <h2 className="text-sm font-semibold text-zinc-900">
+              Logotipo da Empresa & Ícone do Sistema (Navegador, PC, Android e iOS)
+            </h2>
+            <p className="text-xs text-zinc-500 mt-0.5">
+              Carregue imagens diretamente do seu computador ou informe um link da web. O ícone escolhido é aplicado automaticamente na aba do navegador e na instalação do aplicativo.
+            </p>
+          </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <BrandImagePicker
+              label="Logotipo da Empresa"
+              helperText="Exibido na Loja Virtual, Menu do ERP, tela de login, Pedidos Oficiais e Notas em PDF."
+              value={form.logoUrl || ''}
+              onChange={(val) => setForm({ ...form, logoUrl: val })}
+              variant="logo"
+              companyName={form.tradeName || company?.tradeName || ''}
+            />
+            <BrandImagePicker
+              label="Ícone do Sistema (Favicon & App PWA)"
+              helperText="Exibido na aba dos navegadores e como ícone do app após instalação no computador, Android e iOS."
+              value={form.appIconUrl || ''}
+              onChange={(val) => setForm({ ...form, appIconUrl: val })}
+              variant="icon"
+              companyName={form.tradeName || company?.tradeName || ''}
+            />
+          </div>
+        </div>
+
+        {/* Bloco 2: Dados Cadastrais & Identidade */}
         <div className="rounded-xl border border-zinc-200 bg-white p-6 space-y-5">
           <div>
             <h2 className="text-sm font-semibold text-zinc-900">Dados Cadastrais, Fiscais & Marca</h2>
@@ -865,8 +918,8 @@ export const CompanySettingsModule: React.FC<{
               <input value={form.municipalRegistration || ''} onChange={(e) => setForm({ ...form, municipalRegistration: e.target.value })} className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
             </div>
             <div>
-              <label className="block text-xs font-medium text-zinc-600 mb-1">URL do Logotipo</label>
-              <input value={form.logoUrl || ''} onChange={(e) => setForm({ ...form, logoUrl: e.target.value })} className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
+              <label className="block text-xs font-medium text-zinc-600 mb-1">Site Oficial</label>
+              <input value={form.website || ''} onChange={(e) => setForm({ ...form, website: e.target.value })} placeholder="https://suaempresa.com.br" className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
             </div>
             <div className="md:col-span-2">
               <label className="block text-xs font-medium text-zinc-600 mb-1">Endereço Completo</label>

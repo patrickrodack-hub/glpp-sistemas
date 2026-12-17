@@ -92,7 +92,8 @@ function getStepIndex(status: string): number {
 }
 
 function splitBrandName(name: string): [string, string] {
-  const trimmed = name.trim() || 'Estúdio Croma';
+  const trimmed = name.trim();
+  if (!trimmed) return ['Loja', ' Virtual'];
   const parts = trimmed.split(/\s+/);
   if (parts.length > 1) {
     return [parts[0], ` ${parts.slice(1).join(' ')}`];
@@ -178,7 +179,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
   const { prefs, isDark, toggleMode, setCustomizerOpen } = useTheme();
   const currency = company?.currency || 'BRL';
   const brandPrimary = prefs.accent || company?.primaryColor || '#E74C3C';
-  const [brandFirst, brandRest] = splitBrandName(company?.tradeName || 'Estúdio Croma');
+  const [brandFirst, brandRest] = splitBrandName(company?.tradeName || company?.legalName || '');
 
   const toggleWishlist = (productId: number) => {
     setWishlistIds((prev) => {
@@ -595,13 +596,15 @@ export const Storefront: React.FC<StorefrontProps> = ({
             )}
           </div>
 
-          <div className="hidden lg:flex items-center gap-1.5 text-zinc-600 whitespace-nowrap">
-            <Phone className="w-3.5 h-3.5 text-[#E74C3C]" />
-            <span>Atendimento:</span>
-            <strong className="font-mono-num text-zinc-900">
-              {company?.whatsapp || company?.phone || '(11) 3044-8820'}
-            </strong>
-          </div>
+          {(company?.whatsapp || company?.phone) && (
+            <div className="hidden lg:flex items-center gap-1.5 text-zinc-600 whitespace-nowrap">
+              <Phone className="w-3.5 h-3.5 text-[#E74C3C]" />
+              <span>Atendimento:</span>
+              <strong className="font-mono-num text-zinc-900">
+                {company.whatsapp || company.phone}
+              </strong>
+            </div>
+          )}
 
           <div className="flex items-center gap-3 whitespace-nowrap">
             <button
@@ -673,7 +676,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
       {/* ============================================================ */}
       <header className="sticky top-0 z-30 bg-white shadow-[0_1px_4px_rgba(15,23,42,0.06)]">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 md:h-[74px] flex items-center justify-between gap-4">
-          {/* Two-tone Brand Wordmark (Flatastic signature style) */}
+          {/* Tenant Brand Logo & Wordmark */}
           <button
             type="button"
             onClick={() => {
@@ -682,10 +685,19 @@ export const Storefront: React.FC<StorefrontProps> = ({
               setSearchQuery('');
               window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="font-display text-2xl sm:text-[1.75rem] font-extrabold tracking-tight leading-none whitespace-nowrap shrink-0 cursor-pointer flex items-baseline"
+            className="font-display text-2xl sm:text-[1.75rem] font-extrabold tracking-tight leading-none whitespace-nowrap shrink-0 cursor-pointer flex items-center gap-2.5"
           >
-            <span className="text-[#E74C3C]">{brandFirst}</span>
-            <span className="text-zinc-400 font-bold">{brandRest}</span>
+            {company?.logoUrl && (
+              <img
+                src={company.logoUrl}
+                alt={company.tradeName || 'Logo'}
+                className="h-9 sm:h-11 max-w-[140px] object-contain shrink-0"
+              />
+            )}
+            <span className="flex items-baseline">
+              <span style={{ color: brandPrimary }}>{brandFirst}</span>
+              <span className="text-zinc-400 font-bold">{brandRest}</span>
+            </span>
           </button>
 
           {/* Right Action Cluster: Wishlist, Visible Admin ERP Button, Coral-Red Cart with Subtotal */}
@@ -2376,7 +2388,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
         </div>
         <div className="border-t border-white/10">
           <div className="max-w-7xl mx-auto px-6 lg:px-8 py-4 flex items-center justify-between text-[11px] text-zinc-400">
-            <span>© {new Date().getFullYear()} {company?.tradeName || 'Estúdio Croma'}. Todos os direitos reservados.</span>
+            <span>© {new Date().getFullYear()} {company?.tradeName || company?.legalName || ''}. Todos os direitos reservados.</span>
             <span>Pagamento seguro via PIX, Cartão e Boleto</span>
           </div>
         </div>

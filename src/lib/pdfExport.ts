@@ -54,20 +54,33 @@ function drawCompanyHeader(doc: jsPDF, company: Company | null, docTitle: string
   doc.setFillColor(brandRgb[0], brandRgb[1], brandRgb[2]);
   doc.rect(0, 33, 210, 1.8, 'F');
 
+  let textStartX = 14;
+  if (company?.logoUrl && /^data:image\/(png|jpeg|jpg);base64,/i.test(company.logoUrl)) {
+    try {
+      const fmt = company.logoUrl.includes('image/png') ? 'PNG' : 'JPEG';
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(14, 6, 18, 18, 2, 2, 'F');
+      doc.addImage(company.logoUrl, fmt, 15.2, 7.2, 15.6, 15.6);
+      textStartX = 36;
+    } catch {
+      textStartX = 14;
+    }
+  }
+
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(15);
-  doc.text(company?.tradeName || 'Estúdio Gráfico', 14, 13);
+  doc.text(company?.tradeName || company?.legalName || '', textStartX, 13);
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
   doc.setTextColor(215, 220, 230);
   const line1 = `${company?.legalName || ''} ${company?.cnpj ? `· CNPJ: ${company.cnpj}` : ''}`.trim();
   const line2 = `${company?.address || ''} ${company?.city ? `— ${company.city}/${company.state}` : ''}`.trim();
-  const line3 = `${company?.phone || ''} · ${company?.email || ''} · ${company?.website || ''}`.replace(/^ · | · $/g, '');
-  if (line1) doc.text(line1, 14, 19);
-  if (line2) doc.text(line2, 14, 23.5);
-  if (line3) doc.text(line3, 14, 28);
+  const line3 = [company?.phone || company?.whatsapp, company?.email, company?.website].filter(Boolean).join(' · ');
+  if (line1) doc.text(line1, textStartX, 19);
+  if (line2) doc.text(line2, textStartX, 23.5);
+  if (line3) doc.text(line3, textStartX, 28);
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');

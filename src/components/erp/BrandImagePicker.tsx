@@ -1,0 +1,314 @@
+import React, { useRef, useState } from 'react';
+import { Globe, Image as ImageIcon, MonitorSmartphone, Trash2, Upload } from 'lucide-react';
+
+interface BrandImagePickerProps {
+  label: string;
+  helperText: string;
+  value: string;
+  onChange: (nextVal: string) => void;
+  variant: 'logo' | 'icon';
+  companyName?: string;
+}
+
+/**
+ * Safely rasterizes any uploaded image file onto an offscreen canvas to PNG:
+ * - variant === 'icon': square 512x512 PNG (ideal for browser favicon, Desktop, Android & iOS PWA)
+ * - variant === 'logo': max 600x240 PNG preserving aspect ratio & transparency
+ */
+async function processImageFileToDataUri(
+  file: File,
+  variant: 'logo' | 'icon',
+): Promise<string> {
+  if (!file.type.startsWith('image/')) {
+    throw new Error('Selecione um arquivo de imagem válido (PNG, JPG, WEBP ou GIF).');
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    throw new Error('A imagem escolhida é muito grande (máximo 8 MB).');
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new window.Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Não foi possível ler a imagem selecionada.'));
+      el.src = objectUrl;
+    });
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Navegador não suporta processamento de imagem.');
+
+    if (variant === 'icon') {
+      const size = 512;
+      canvas.width = size;
+      canvas.height = size;
+      ctx.clearRect(0, 0, size, size);
+      const scale = Math.min(size / img.width, size / img.height);
+      const drawW = img.width * scale;
+      const drawH = img.height * scale;
+      const dx = (size - drawW) / 2;
+      const dy = (size - drawH) / 2;
+      ctx.drawImage(img, dx, dy, drawW, drawH);
+      return canvas.toDataURL('image/png');
+    } else {
+      const maxW = 600;
+      const maxH = 240;
+      const scale = Math.min(1, maxW / img.width, maxH / img.height);
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      canvas.width = w;
+      canvas.height = h;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      const png = canvas.toDataURL('image/png');
+      // If PNG is unusually heavy (> 550KB), compress gently as WebP
+      if (png.length > 550_000) {
+        return canvas.toDataURL('image/webp', 0.88);
+      }
+      return png;
+    }
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
+  label,
+  helperText,
+  value,
+  onChange,
+  variant,
+  companyName = 'Empresa',
+}) => {
+  const isDataUri = value.startsWith('data:image/');
+  const [sourceTab, setSourceTab] = useState<'upload' | 'url'>(
+    value && !isDataUri ? 'url' : 'upload',
+  );
+  const [urlDraft, setUrlDraft] = useState(isDataUri ? '' : value);
+  const [processing, setProcessing] = useState(false);
+  const [error, setError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    setProcessing(true);
+    try {
+      const dataUri = await processImageFileToDataUri(file, variant);
+      onChange(dataUri);
+      setUrlDraft('');
+    } catch (err: any) {
+      setError(err?.message || 'Falha ao carregar imagem.');
+    } finally {
+      setProcessing(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleUrlChange = (nextUrl: string) => {
+    setUrlDraft(nextUrl);
+    setError('');
+    const trimmed = nextUrl.trim();
+    if (!trimmed) {
+      onChange('');
+      return;
+    }
+    if (!/^https?:\/\//i.test(trimmed)) {
+      setError('A URL da web deve começar com https:// ou http://');
+      return;
+    }
+    onChange(trimmed);
+  };
+
+  return (
+    <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-3">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <label className="block text-xs font-bold text-zinc-900">{label}</label>
+          <p className="text-[11px] text-zinc-500 mt-0.5">{helperText}</p>
+        </div>
+        {value && (
+          <button
+            type="button"
+            onClick={() => {
+              onChange('');
+              setUrlDraft('');
+              setError('');
+            }}
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+          >
+            <Trash2 className="w-3 h-3" />
+            Remover
+          </button>
+        )}
+      </div>
+
+      {/* Mode Switch: Computer Upload vs Web URL */}
+      <div className="inline-flex p-0.5 rounded-lg bg-zinc-200/70 border border-zinc-200">
+        <button
+          type="button"
+          onClick={() => {
+            setSourceTab('upload');
+            setError('');
+          }}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+            sourceTab === 'upload'
+              ? 'bg-white text-zinc-900 shadow-xs'
+              : 'text-zinc-600 hover:text-zinc-900'
+          }`}
+        >
+          <Upload className="w-3 h-3" />
+          Do Computador
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setSourceTab('url');
+            if (!isDataUri && value) setUrlDraft(value);
+            setError('');
+          }}
+          className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+            sourceTab === 'url'
+              ? 'bg-white text-zinc-900 shadow-xs'
+              : 'text-zinc-600 hover:text-zinc-900'
+          }`}
+        >
+          <Globe className="w-3 h-3" />
+          Pela Web (URL)
+        </button>
+      </div>
+
+      {/* Upload Input or Web URL Input */}
+      {sourceTab === 'upload' ? (
+        <div>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            onChange={handleFileSelected}
+            className="hidden"
+          />
+          <button
+            type="button"
+            disabled={processing}
+            onClick={() => fileInputRef.current?.click()}
+            className="w-full rounded-xl border-2 border-dashed border-zinc-300 bg-white/85 hover:border-zinc-500 hover:bg-white px-4 py-3.5 text-center transition-colors cursor-pointer disabled:opacity-60"
+          >
+            <div className="flex flex-col items-center gap-1">
+              <Upload className="w-4 h-4 text-zinc-500" />
+              <span className="text-xs font-semibold text-zinc-800">
+                {processing
+                  ? 'Otimizando imagem...'
+                  : value && isDataUri
+                    ? 'Clique para substituir a imagem enviada'
+                    : 'Clique para escolher uma imagem do computador'}
+              </span>
+              <span className="text-[10px] text-zinc-500">
+                {variant === 'icon'
+                  ? 'PNG, JPG ou WEBP · Ajustado automaticamente para 512×512 (Navegador, PC, Android e iOS)'
+                  : 'PNG transparente, JPG ou WEBP · Otimizado automaticamente para loja, ERP e PDFs'}
+              </span>
+            </div>
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-1">
+          <input
+            type="url"
+            value={urlDraft}
+            onChange={(e) => handleUrlChange(e.target.value)}
+            placeholder={
+              variant === 'icon'
+                ? 'https://seusite.com.br/icone-512x512.png'
+                : 'https://seusite.com.br/logo-empresa.png'
+            }
+            className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs"
+          />
+          <p className="text-[10px] text-zinc-500">
+            Cole o endereço direto da imagem (https://...).
+          </p>
+        </div>
+      )}
+
+      {error && (
+        <p className="text-[11px] font-medium text-rose-600">{error}</p>
+      )}
+
+      {/* Live Preview Area */}
+      <div className="rounded-lg border border-zinc-200 bg-white p-3">
+        {variant === 'logo' ? (
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="h-12 min-w-[48px] max-w-[160px] rounded-lg border border-zinc-200 bg-zinc-50 px-2 flex items-center justify-center overflow-hidden shrink-0">
+                {value ? (
+                  <img
+                    src={value}
+                    alt={`Logo ${companyName}`}
+                    className="max-h-10 max-w-full object-contain"
+                  />
+                ) : (
+                  <ImageIcon className="w-5 h-5 text-zinc-300" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs font-semibold text-zinc-800 truncate">
+                  {value ? 'Pré-visualização do Logotipo' : 'Nenhum logotipo configurado'}
+                </p>
+                <p className="text-[10px] text-zinc-500">
+                  {value
+                    ? isDataUri
+                      ? 'Arquivo carregado do computador (salvo no banco deste ID)'
+                      : 'Carregado via URL externa'
+                    : 'Será exibido no cabeçalho da loja, menu lateral, login e PDFs'}
+                </p>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            {/* Browser Tab Favicon Preview */}
+            <div className="flex items-center gap-2.5">
+              <div className="inline-flex items-center gap-1.5 rounded-t-lg border border-zinc-200 bg-zinc-100 px-2.5 py-1.5 text-[11px] text-zinc-700 max-w-[175px]">
+                {value ? (
+                  <img
+                    src={value}
+                    alt="Favicon"
+                    className="w-4 h-4 rounded-xs object-contain shrink-0"
+                  />
+                ) : (
+                  <Globe className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                )}
+                <span className="truncate font-medium">{companyName || 'Sistema'}</span>
+              </div>
+            </div>
+
+            {/* Desktop / Android / iOS App Icon Preview */}
+            <div className="flex items-center gap-2.5">
+              <div className="w-11 h-11 rounded-[12px] border border-zinc-200 bg-zinc-50 shadow-xs flex items-center justify-center overflow-hidden shrink-0">
+                {value ? (
+                  <img
+                    src={value}
+                    alt="Ícone do App"
+                    className="w-full h-full object-cover"
+                  />
+                ) : (
+                  <MonitorSmartphone className="w-5 h-5 text-zinc-300" />
+                )}
+              </div>
+              <div>
+                <p className="text-[11px] font-semibold text-zinc-800">
+                  Ícone PC · Android · iOS
+                </p>
+                <p className="text-[10px] text-zinc-500">
+                  {value ? 'Favicon e App PWA ativos' : 'Padrão do sistema'}
+                </p>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};
