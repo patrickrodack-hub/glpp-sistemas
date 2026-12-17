@@ -1,0 +1,3319 @@
+import { Router } from 'express';
+import { and, desc, eq, gte, inArray, lte, sql } from 'drizzle-orm';
+import { db } from '../db/index.ts';
+import {
+  auditLogs,
+  budgetPlans,
+  categories,
+  companies,
+  customers,
+  financialTransactions,
+  kitItems,
+  orderItems,
+  orders,
+  priceTables,
+  productBom,
+  productionOrders,
+  products,
+  purchaseOrders,
+  quotes,
+  rawMaterials,
+  stockMovements,
+  suppliers,
+  supportTickets,
+  users,
+} from '../db/schema.ts';
+import { clearDemoRecords, ensureInitialSeed, seedDemoTenant } from '../db/seed.ts';
+import {
+  ALL_ERP_MODULES,
+  DEFAULT_ROLE_PERMISSIONS,
+  ensureCustomerForUser,
+  ensureDefaultStaffUsers,
+  hashPassword,
+  optionalAuth,
+  requireAuth,
+  requireRole,
+  sanitizeUser,
+  signSessionToken,
+  verifyPassword,
+  type AuthRequest,
+  type UserRole,
+} from '../middleware/auth.ts';
+
+export const erpRouter = Router();
+
+const STAFF_ROLES = ['admin', 'financeiro', 'comercial', 'estoque', 'producao'] as const;
+
+async function logAudit(
+  req: AuthRequest,
+  action: string,
+  entity: string,
+  entityId: string | number,
+  details: Record<string, unknown> = {},
+) {
+  try {
+    await db.insert(auditLogs).values({
+      tenantId: req.tenantId ?? null,
+      userId: req.dbUser?.id ?? null,
+      userEmail: req.dbUser?.username || req.dbUser?.name || req.dbUser?.email || 'sistema',
+      action,
+      entity,
+      entityId: String(entityId),
+      detailsJson: JSON.stringify(details),
+    });
+  } catch (err) {
+    console.error('Audit log insert failed:', err);
+  }
+}
+
+function safeParseJson<T>(val: string | null | undefined, fallback: T): T {
+  if (!val) return fallback;
+  try {
+    return JSON.parse(val) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function sanitizeError(res: any, err: unknown, fallback = 'Erro interno ao processar operação.') {
+  console.error('[API Error]', err);
+  res.status(500).json({ error: fallback });
+}
+
+function mapProductionStageToOrderStatus(stage: string): string {
+  switch (stage) {
+    case 'Pedido recebido':
+      return 'Pagamento confirmado';
+    case 'Análise dos arquivos':
+    case 'Preparação da arte':
+      return 'Em análise';
+    case 'Aprovação do cliente':
+      return 'Aguardando arquivos';
+    case 'Impressão':
+      return 'Em produção';
+    case 'Acabamento':
+    case 'Conferência de qualidade':
+      return 'Em acabamento';
+    case 'Embalagem':
+    case 'Expedição':
+      return 'Pronto para envio';
+    default:
+      return 'Em produção';
+  }
+}
+
+// ============================================================
+// 1. PUBLIC BOOTSTRAP & STOREFRONT CATALOG
+// ============================================================
+erpRouter.get('/bootstrap', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const seededTenantId = await ensureInitialSeed();
+    const tenantId = req.tenantId ?? seededTenantId;
+    await ensureDefaultStaffUsers(tenantId);
+
+    const [company] = await db
+      .select()
+      .from(companies)
+      .where(eq(companies.id, tenantId))
+      .limit(1);
+
+    const allCats = await db
+      .select()
+      .from(categories)
+      .where(eq(categories.tenantId, tenantId))
+      .orderBy(categories.name);
+
+    const allProducts = await db
+      .select()
+      .from(products)
+      .where(and(eq(products.tenantId, tenantId), eq(products.active, true)))
+      .orderBy(desc(products.featured), desc(products.id));
+
+    const allKitItems = await db
+      .select()
+      .from(kitItems)
+      .where(eq(kitItems.tenantId, tenantId));
+
+    const allPriceTables = await db
+      .select()
+      .from(priceTables)
+      .where(and(eq(priceTables.tenantId, tenantId), eq(priceTables.active, true)));
+
+    let tenantsList: any[] = [];
+    if (req.dbUser?.role === 'super_admin') {
+      tenantsList = await db.select().from(companies).orderBy(companies.id);
+    } else if (company) {
+      tenantsList = [company];
+    }
+
+    res.json({
+      company: company ?? null,
+      user: req.dbUser ?? null,
+      categories: allCats,
+      products: allProducts,
+      kitItems: allKitItems,
+      priceTables: allPriceTables,
+      tenants: tenantsList,
+    });
+  } catch (err) {
+    sanitizeError(res, err, 'Não foi possível carregar os dados iniciais da plataforma.');
+  }
+});
+
+erpRouter.post('/auth/login', async (req: AuthRequest, res) => {
+  try {
+    const tenantId = await ensureInitialSeed();
+    await ensureDefaultStaffUsers(tenantId);
+
+    const rawUsername = String(req.body?.username ?? '').trim();
+    const password = String(req.body?.password ?? '');
+    if (!rawUsername || !password) {
+      res.status(400).json({ error: 'Informe o usuário e a senha para entrar.' });
+      return;
+    }
+
+    const foundRows = await db
+      .select()
+      .from(users)
+      .where(sql`lower(${users.username}) = lower(${rawUsername})`)
+      .limit(1);
+
+    if (foundRows.length === 0) {
+      res.status(401).json({ error: 'Usuário ou senha inválidos.' });
+      return;
+    }
+
+    const row = foundRows[0];
+    if (!row.active) {
+      res.status(403).json({ error: 'Este usuário está desativado. Contate o administrador.' });
+      return;
+    }
+
+    if (!verifyPassword(password, row.passwordHash)) {
+      res.status(401).json({ error: 'Usuário ou senha inválidos.' });
+      return;
+    }
+
+    const safeUser = sanitizeUser(row);
+    await ensureCustomerForUser(safeUser, tenantId);
+    const token = signSessionToken(safeUser);
+
+    req.tenantId = safeUser.tenantId ?? tenantId;
+    req.dbUser = safeUser;
+    await logAudit(req, 'LOGIN_SUCCESS', 'users', safeUser.id, { username: safeUser.username, role: safeUser.role });
+
+    res.json({ token, user: safeUser });
+  } catch (err) {
+    sanitizeError(res, err, 'Erro ao autenticar usuário.');
+  }
+});
+
+erpRouter.post('/auth/register', async (req: AuthRequest, res) => {
+  try {
+    const tenantId = await ensureInitialSeed();
+    await ensureDefaultStaffUsers(tenantId);
+
+    const name = String(req.body?.name ?? '').trim();
+    const username = String(req.body?.username ?? '').trim();
+    const password = String(req.body?.password ?? '');
+    const phone = String(req.body?.phone ?? '').trim();
+
+    if (!name || !username || password.length < 3) {
+      res.status(400).json({ error: 'Preencha nome, usuário e uma senha com pelo menos 3 caracteres.' });
+      return;
+    }
+
+    const existing = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(sql`lower(${users.username}) = lower(${username})`)
+      .limit(1);
+
+    if (existing.length > 0) {
+      res.status(409).json({ error: 'Este nome de usuário já está em uso. Escolha outro.' });
+      return;
+    }
+
+    const uid = `local:${username.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36)}`;
+    const [created] = await db
+      .insert(users)
+      .values({
+        uid,
+        username,
+        passwordHash: hashPassword(password),
+        email: '',
+        name,
+        phone,
+        role: 'cliente',
+        permissionsJson: '[]',
+        tenantId,
+        active: true,
+      })
+      .returning();
+
+    const safeUser = sanitizeUser(created);
+    await ensureCustomerForUser(safeUser, tenantId);
+    const token = signSessionToken(safeUser);
+
+    req.tenantId = tenantId;
+    req.dbUser = safeUser;
+    await logAudit(req, 'REGISTER_CUSTOMER', 'users', safeUser.id, { username: safeUser.username });
+
+    res.status(201).json({ token, user: safeUser });
+  } catch (err) {
+    sanitizeError(res, err, 'Erro ao criar conta de cliente.');
+  }
+});
+
+erpRouter.get('/auth/me', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const dbUser = req.dbUser!;
+    const [customer] = await db
+      .select()
+      .from(customers)
+      .where(eq(customers.userId, dbUser.id))
+      .limit(1);
+
+    res.json({
+      user: dbUser,
+      customer: customer ?? null,
+      tenantId: req.tenantId,
+    });
+  } catch (err) {
+    sanitizeError(res, err, 'Erro ao carregar perfil autenticado.');
+  }
+});
+
+// ============================================================
+// 2. SUPERADMIN SAAS (MULTI-TENANT COMPANIES)
+// ============================================================
+erpRouter.get(
+  '/superadmin/companies',
+  requireAuth,
+  requireRole(['super_admin']),
+  async (_req: AuthRequest, res) => {
+    try {
+      const list = await db.select().from(companies).orderBy(companies.id);
+      res.json({ companies: list });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar empresas.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/superadmin/companies',
+  requireAuth,
+  requireRole(['super_admin']),
+  async (req: AuthRequest, res) => {
+    try {
+      const { legalName, tradeName, cnpj, email, primaryColor, plan, pixKey, pixConfig } = req.body;
+      if (!legalName || !tradeName) {
+        res.status(400).json({ error: 'Razão social e nome fantasia são obrigatórios.' });
+        return;
+      }
+      const slug = `${String(tradeName)
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/(^-|-$)/g, '')}-${Date.now().toString().slice(-4)}`;
+
+      const normalizedPixKey = String(pixConfig?.pixKey ?? pixKey ?? '').trim();
+      const pixConfigJson =
+        pixConfig && typeof pixConfig === 'object'
+          ? JSON.stringify({ ...pixConfig, pixKey: normalizedPixKey })
+          : normalizedPixKey
+            ? JSON.stringify({
+                enabled: true,
+                pixKey: normalizedPixKey,
+                merchantName: String(tradeName).trim(),
+              })
+            : '{}';
+
+      const [created] = await db
+        .insert(companies)
+        .values({
+          slug,
+          legalName: String(legalName).trim(),
+          tradeName: String(tradeName).trim(),
+          cnpj: String(cnpj ?? ''),
+          email: String(email ?? ''),
+          pixKey: normalizedPixKey,
+          pixConfigJson,
+          primaryColor: String(primaryColor ?? '#1D4ED8'),
+          plan: String(plan ?? 'Pro'),
+          subscriptionStatus: 'active',
+        })
+        .returning();
+
+      // Seed default categories & price table for the new tenant
+      await db.insert(categories).values([
+        { tenantId: created.id, name: 'Impressos', slug: 'impressos', description: 'Materiais impressos' },
+        { tenantId: created.id, name: 'Artes Digitais', slug: 'artes-digitais', description: 'Arquivos digitais' },
+        { tenantId: created.id, name: 'Kits', slug: 'kits', description: 'Kits promocionais' },
+      ]);
+      await db.insert(priceTables).values({
+        tenantId: created.id,
+        name: 'Tabela Varejo Padrão',
+        tableType: 'varejo',
+        pricingMode: 'margin',
+        percentValue: 50,
+      });
+
+      await logAudit(req, 'CREATE_TENANT', 'companies', created.id, { tradeName });
+      res.status(201).json({ company: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao cadastrar nova empresa contratante.');
+    }
+  },
+);
+
+erpRouter.patch(
+  '/superadmin/companies/:id',
+  requireAuth,
+  requireRole(['super_admin']),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params['id']);
+      if (!Number.isInteger(id)) {
+        res.status(400).json({ error: 'ID inválido.' });
+        return;
+      }
+      const { plan, subscriptionStatus } = req.body;
+      const [updated] = await db
+        .update(companies)
+        .set({
+          ...(plan ? { plan: String(plan) } : {}),
+          ...(subscriptionStatus ? { subscriptionStatus: String(subscriptionStatus) } : {}),
+          updatedAt: new Date(),
+        })
+        .where(eq(companies.id, id))
+        .returning();
+
+      await logAudit(req, 'UPDATE_TENANT_SUBSCRIPTION', 'companies', id, { plan, subscriptionStatus });
+      res.json({ company: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar assinatura da empresa.');
+    }
+  },
+);
+
+// ============================================================
+// 3. COMPANY CONFIGURATION & VISUAL IDENTITY
+// ============================================================
+erpRouter.put(
+  '/company',
+  requireAuth,
+  requireRole(['admin'], 'company'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const b = req.body;
+      const [updated] = await db
+        .update(companies)
+        .set({
+          legalName: String(b.legalName ?? '').trim() || undefined,
+          tradeName: String(b.tradeName ?? '').trim() || undefined,
+          cnpj: String(b.cnpj ?? ''),
+          stateRegistration: String(b.stateRegistration ?? ''),
+          municipalRegistration: String(b.municipalRegistration ?? ''),
+          address: String(b.address ?? ''),
+          cep: String(b.cep ?? ''),
+          city: String(b.city ?? ''),
+          state: String(b.state ?? ''),
+          phone: String(b.phone ?? ''),
+          whatsapp: String(b.whatsapp ?? ''),
+          email: String(b.email ?? ''),
+          website: String(b.website ?? ''),
+          socialLinksJson:
+            typeof b.socialLinks === 'object'
+              ? JSON.stringify(b.socialLinks)
+              : String(b.socialLinksJson ?? '{}'),
+          logoUrl: String(b.logoUrl ?? ''),
+          bankInfoJson:
+            typeof b.bankInfo === 'object'
+              ? JSON.stringify(b.bankInfo)
+              : String(b.bankInfoJson ?? '{}'),
+          pixKey: String(b.pixConfig?.pixKey ?? b.pixKey ?? '').trim(),
+          pixConfigJson:
+            b.pixConfig && typeof b.pixConfig === 'object'
+              ? JSON.stringify({
+                  enabled: b.pixConfig.enabled !== false,
+                  pixKey: String(b.pixConfig.pixKey ?? b.pixKey ?? '').trim(),
+                  pixKeyType: String(b.pixConfig.pixKeyType ?? 'email'),
+                  merchantName: String(b.pixConfig.merchantName ?? b.tradeName ?? '').trim(),
+                  merchantCity: String(b.pixConfig.merchantCity ?? b.city ?? '').trim(),
+                  txidPrefix: String(b.pixConfig.txidPrefix ?? 'PIX').trim(),
+                  defaultDescription: String(b.pixConfig.defaultDescription ?? '').trim(),
+                  bankName: String(b.pixConfig.bankName ?? b.bankInfo?.banco ?? '').trim(),
+                })
+              : String(b.pixConfigJson ?? '{}'),
+          taxRegime: String(b.taxRegime ?? 'Simples Nacional'),
+          defaultTaxRate: Number(b.defaultTaxRate ?? 6),
+          currency: String(b.currency ?? 'BRL'),
+          primaryColor: String(b.primaryColor ?? '#1D4ED8'),
+          accentColor: String(b.accentColor ?? '#111317'),
+          isDemo: false,
+          updatedAt: new Date(),
+        })
+        .where(eq(companies.id, tenantId))
+        .returning();
+
+      await logAudit(req, 'UPDATE_COMPANY', 'companies', tenantId, { tradeName: updated?.tradeName });
+      res.json({ company: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao salvar configurações da empresa.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/company/demo-action',
+  requireAuth,
+  requireRole(['admin']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const { action } = req.body;
+      if (action === 'clear') {
+        await clearDemoRecords(tenantId);
+        await logAudit(req, 'CLEAR_DEMO_DATA', 'companies', tenantId);
+        res.json({ ok: true, message: 'Movimentações demonstrativas removidas.' });
+        return;
+      }
+      if (action === 'seed') {
+        await seedDemoTenant(tenantId);
+        await logAudit(req, 'SEED_DEMO_DATA', 'companies', tenantId);
+        res.json({ ok: true, message: 'Dados de exemplo recarregados.' });
+        return;
+      }
+      res.status(400).json({ error: 'Ação inválida.' });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao processar ação de dados demonstrativos.');
+    }
+  },
+);
+
+// ============================================================
+// 4. EXECUTIVE DASHBOARD (REAL DB AGGREGATIONS)
+// ============================================================
+erpRouter.get(
+  '/dashboard',
+  requireAuth,
+  requireRole([...STAFF_ROLES], 'dashboard'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const period = String(req.query['period'] ?? 'month');
+      const customFrom = req.query['from'] ? String(req.query['from']) : null;
+      const customTo = req.query['to'] ? String(req.query['to']) : null;
+
+      const now = new Date();
+      let startDate = new Date(now.getFullYear(), now.getMonth(), 1);
+      let endDate = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59);
+
+      if (period === 'day') {
+        startDate = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        endDate = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
+      } else if (period === 'week') {
+        startDate = new Date(now);
+        startDate.setDate(now.getDate() - 7);
+        endDate = now;
+      } else if (period === 'quarter') {
+        startDate = new Date(now);
+        startDate.setMonth(now.getMonth() - 3);
+        endDate = now;
+      } else if (period === 'year') {
+        startDate = new Date(now.getFullYear(), 0, 1);
+        endDate = new Date(now.getFullYear(), 11, 31, 23, 59, 59);
+      } else if (period === 'custom' && customFrom && customTo) {
+        startDate = new Date(`${customFrom}T00:00:00`);
+        endDate = new Date(`${customTo}T23:59:59`);
+      }
+
+      const allOrders = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.tenantId, tenantId))
+        .orderBy(desc(orders.createdAt));
+
+      const allItems = await db
+        .select()
+        .from(orderItems)
+        .where(eq(orderItems.tenantId, tenantId));
+
+      const allTx = await db
+        .select()
+        .from(financialTransactions)
+        .where(eq(financialTransactions.tenantId, tenantId));
+
+      const allProducts = await db
+        .select()
+        .from(products)
+        .where(eq(products.tenantId, tenantId));
+
+      const allRaw = await db
+        .select()
+        .from(rawMaterials)
+        .where(eq(rawMaterials.tenantId, tenantId));
+
+      const periodOrders = allOrders.filter((o) => {
+        const d = o.createdAt ? new Date(o.createdAt) : now;
+        return d >= startDate && d <= endDate;
+      });
+
+      const validPeriodOrders = periodOrders.filter((o) => o.status !== 'Cancelado');
+      const todayStr = now.toISOString().slice(0, 10);
+      const monthPrefix = now.toISOString().slice(0, 7);
+      const yearPrefix = now.toISOString().slice(0, 4);
+
+      const dailyRevenue = allOrders
+        .filter((o) => o.status !== 'Cancelado' && o.createdAt && new Date(o.createdAt).toISOString().slice(0, 10) === todayStr)
+        .reduce((acc, o) => acc + o.total, 0);
+
+      const monthlyRevenue = allOrders
+        .filter((o) => o.status !== 'Cancelado' && o.createdAt && new Date(o.createdAt).toISOString().slice(0, 7) === monthPrefix)
+        .reduce((acc, o) => acc + o.total, 0);
+
+      const annualRevenue = allOrders
+        .filter((o) => o.status !== 'Cancelado' && o.createdAt && new Date(o.createdAt).toISOString().slice(0, 4) === yearPrefix)
+        .reduce((acc, o) => acc + o.total, 0);
+
+      const periodRevenue = validPeriodOrders.reduce((acc, o) => acc + o.total, 0);
+      const periodOrderIds = new Set(validPeriodOrders.map((o) => o.id));
+      const periodItems = allItems.filter((i) => periodOrderIds.has(i.orderId));
+      const periodCogs = periodItems.reduce((acc, i) => acc + i.unitCost * i.quantity, 0);
+
+      const receivablesPending = allTx
+        .filter((t) => t.type === 'receivable' && t.status !== 'paid' && t.status !== 'cancelled')
+        .reduce((acc, t) => acc + (t.amount - t.paidAmount), 0);
+
+      const payablesPending = allTx
+        .filter((t) => t.type === 'payable' && t.status !== 'paid' && t.status !== 'cancelled')
+        .reduce((acc, t) => acc + (t.amount - t.paidAmount), 0);
+
+      const totalIncomeReceived = allTx
+        .filter((t) => t.type === 'receivable' && t.status === 'paid')
+        .reduce((acc, t) => acc + t.paidAmount, 0);
+
+      const totalExpensesPaid = allTx
+        .filter((t) => t.type === 'payable' && t.status === 'paid')
+        .reduce((acc, t) => acc + t.paidAmount, 0);
+
+      const totalExpensesAll = allTx
+        .filter((t) => t.type === 'payable' && t.status !== 'cancelled')
+        .reduce((acc, t) => acc + t.amount, 0);
+
+      const grossProfit = periodRevenue - periodCogs;
+      const netProfit = totalIncomeReceived - totalExpensesPaid;
+      const profitMargin = periodRevenue > 0 ? (grossProfit / periodRevenue) * 100 : 0;
+      const cashFlowBalance = totalIncomeReceived - totalExpensesPaid;
+
+      // Commercial stats
+      const statusCounts = {
+        total: periodOrders.length,
+        pendentes: periodOrders.filter((o) =>
+          ['Aguardando pagamento', 'Pagamento confirmado', 'Aguardando arquivos', 'Em análise'].includes(o.status),
+        ).length,
+        producao: periodOrders.filter((o) => ['Em produção', 'Em acabamento', 'Pronto para envio'].includes(o.status)).length,
+        enviados: periodOrders.filter((o) => o.status === 'Enviado').length,
+        entregues: periodOrders.filter((o) => ['Entregue', 'Concluído'].includes(o.status)).length,
+        cancelados: periodOrders.filter((o) => o.status === 'Cancelado').length,
+      };
+      const avgOrderValue = validPeriodOrders.length > 0 ? periodRevenue / validPeriodOrders.length : 0;
+
+      // Top products
+      const prodMap = new Map<string, { name: string; qty: number; revenue: number }>();
+      for (const item of allItems) {
+        const cur = prodMap.get(item.productName) ?? { name: item.productName, qty: 0, revenue: 0 };
+        cur.qty += item.quantity;
+        cur.revenue += item.totalPrice;
+        prodMap.set(item.productName, cur);
+      }
+      const topProducts = Array.from(prodMap.values())
+        .sort((a, b) => b.revenue - a.revenue)
+        .slice(0, 5);
+
+      // Top customers
+      const custMap = new Map<string, { name: string; orders: number; total: number }>();
+      for (const ord of allOrders.filter((o) => o.status !== 'Cancelado')) {
+        const key = ord.customerName || 'Cliente';
+        const cur = custMap.get(key) ?? { name: key, orders: 0, total: 0 };
+        cur.orders += 1;
+        cur.total += ord.total;
+        custMap.set(key, cur);
+      }
+      const topCustomers = Array.from(custMap.values())
+        .sort((a, b) => b.total - a.total)
+        .slice(0, 5);
+
+      // Inventory KPIs
+      const physicalProducts = allProducts.filter((p) => p.productType !== 'digital' && p.productType !== 'service');
+      const availableProductsCount = physicalProducts.filter((p) => p.stockQty - p.reservedQty > 0).length;
+      const lowStockProducts = physicalProducts.filter((p) => p.stockQty > 0 && p.stockQty <= p.minStock);
+      const outOfStockProducts = physicalProducts.filter((p) => p.stockQty <= 0);
+      const lowRawMaterials = allRaw.filter((r) => r.quantity <= r.minStock);
+
+      // Monthly cash flow chart (last 6 months)
+      const chartMonths: { month: string; receitas: number; despesas: number; lucro: number }[] = [];
+      for (let i = 5; i >= 0; i--) {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+        const label = d.toLocaleDateString('pt-BR', { month: 'short', year: '2-digit' });
+        const rec = allTx
+          .filter((t) => t.type === 'receivable' && t.status !== 'cancelled' && t.dueDate.startsWith(key))
+          .reduce((a, t) => a + t.amount, 0);
+        const desp = allTx
+          .filter((t) => t.type === 'payable' && t.status !== 'cancelled' && t.dueDate.startsWith(key))
+          .reduce((a, t) => a + t.amount, 0);
+        chartMonths.push({ month: label, receitas: rec, despesas: desp, lucro: rec - desp });
+      }
+
+      const ordersByStatusChart = [
+        { name: 'Pendentes', value: statusCounts.pendentes },
+        { name: 'Produção', value: statusCounts.producao },
+        { name: 'Enviados', value: statusCounts.enviados },
+        { name: 'Entregues', value: statusCounts.entregues },
+        { name: 'Cancelados', value: statusCounts.cancelados },
+      ];
+
+      res.json({
+        financial: {
+          dailyRevenue,
+          monthlyRevenue,
+          annualRevenue,
+          periodRevenue,
+          grossProfit,
+          netProfit,
+          profitMargin,
+          receivablesPending,
+          payablesPending,
+          totalIncomeReceived,
+          totalExpensesAll,
+          cashFlowBalance,
+        },
+        commercial: {
+          ...statusCounts,
+          avgOrderValue,
+          topProducts,
+          topCustomers,
+        },
+        inventory: {
+          totalProducts: allProducts.length,
+          availableProductsCount,
+          lowStockCount: lowStockProducts.length,
+          outOfStockCount: outOfStockProducts.length,
+          rawMaterialsCount: allRaw.length,
+          needsPurchaseCount: lowRawMaterials.length + outOfStockProducts.length,
+          lowStockItems: lowStockProducts.map((p) => ({ id: p.id, name: p.name, qty: p.stockQty, min: p.minStock })),
+          lowRawMaterials: lowRawMaterials.map((r) => ({ id: r.id, name: r.description, qty: r.quantity, min: r.minStock, unit: r.unit })),
+        },
+        charts: {
+          monthlyCashFlow: chartMonths,
+          ordersByStatus: ordersByStatusChart,
+        },
+      });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao calcular indicadores do dashboard.');
+    }
+  },
+);
+
+// ============================================================
+// 5. CUSTOMERS
+// ============================================================
+erpRouter.get(
+  '/customers',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(customers)
+        .where(eq(customers.tenantId, req.tenantId!))
+        .orderBy(desc(customers.id));
+      res.json({ customers: rows });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar clientes.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/customers',
+  requireAuth,
+  requireRole(['admin', 'comercial']),
+  async (req: AuthRequest, res) => {
+    try {
+      const b = req.body;
+      if (!b.name) {
+        res.status(400).json({ error: 'Nome ou Razão Social é obrigatório.' });
+        return;
+      }
+      const code = String(b.code || `CLI-${Date.now().toString().slice(-4)}`);
+      const [created] = await db
+        .insert(customers)
+        .values({
+          tenantId: req.tenantId!,
+          code,
+          name: String(b.name).trim(),
+          document: String(b.document ?? ''),
+          phone: String(b.phone ?? ''),
+          whatsapp: String(b.whatsapp ?? ''),
+          email: String(b.email ?? ''),
+          address: String(b.address ?? ''),
+          cep: String(b.cep ?? ''),
+          city: String(b.city ?? ''),
+          state: String(b.state ?? ''),
+          customerGroup: String(b.customerGroup ?? 'Varejo'),
+          priceTableId: b.priceTableId ? Number(b.priceTableId) : null,
+          creditLimit: Number(b.creditLimit ?? 0),
+          paymentTerms: String(b.paymentTerms ?? 'À vista / PIX'),
+          authorizedDiscount: Number(b.authorizedDiscount ?? 0),
+          status: String(b.status ?? 'active'),
+          notes: String(b.notes ?? ''),
+        })
+        .returning();
+
+      await logAudit(req, 'CREATE_CUSTOMER', 'customers', created.id, { name: created.name });
+      res.status(201).json({ customer: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao cadastrar cliente.');
+    }
+  },
+);
+
+erpRouter.put(
+  '/customers/:id',
+  requireAuth,
+  requireRole(['admin', 'comercial']),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params['id']);
+      const b = req.body;
+      const [updated] = await db
+        .update(customers)
+        .set({
+          name: String(b.name ?? '').trim(),
+          document: String(b.document ?? ''),
+          phone: String(b.phone ?? ''),
+          whatsapp: String(b.whatsapp ?? ''),
+          email: String(b.email ?? ''),
+          address: String(b.address ?? ''),
+          cep: String(b.cep ?? ''),
+          city: String(b.city ?? ''),
+          state: String(b.state ?? ''),
+          customerGroup: String(b.customerGroup ?? 'Varejo'),
+          priceTableId: b.priceTableId ? Number(b.priceTableId) : null,
+          creditLimit: Number(b.creditLimit ?? 0),
+          paymentTerms: String(b.paymentTerms ?? 'À vista / PIX'),
+          authorizedDiscount: Number(b.authorizedDiscount ?? 0),
+          status: String(b.status ?? 'active'),
+          notes: String(b.notes ?? ''),
+        })
+        .where(and(eq(customers.id, id), eq(customers.tenantId, req.tenantId!)))
+        .returning();
+      res.json({ customer: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar cliente.');
+    }
+  },
+);
+
+erpRouter.get(
+  '/customers/:id/history',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params['id']);
+      const tenantId = req.tenantId!;
+      const custOrders = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.tenantId, tenantId), eq(orders.customerId, id)))
+        .orderBy(desc(orders.createdAt));
+
+      const custQuotes = await db
+        .select()
+        .from(quotes)
+        .where(and(eq(quotes.tenantId, tenantId), eq(quotes.customerId, id)))
+        .orderBy(desc(quotes.createdAt));
+
+      const custTx = await db
+        .select()
+        .from(financialTransactions)
+        .where(and(eq(financialTransactions.tenantId, tenantId), eq(financialTransactions.customerId, id)))
+        .orderBy(desc(financialTransactions.createdAt));
+
+      res.json({ orders: custOrders, quotes: custQuotes, transactions: custTx });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao buscar histórico do cliente.');
+    }
+  },
+);
+
+// ============================================================
+// 6. SUPPLIERS
+// ============================================================
+erpRouter.get(
+  '/suppliers',
+  requireAuth,
+  requireRole(['admin', 'estoque', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(suppliers)
+        .where(eq(suppliers.tenantId, req.tenantId!))
+        .orderBy(desc(suppliers.id));
+      res.json({ suppliers: rows });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar fornecedores.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/suppliers',
+  requireAuth,
+  requireRole(['admin', 'estoque']),
+  async (req: AuthRequest, res) => {
+    try {
+      const b = req.body;
+      if (!b.legalName || !b.tradeName) {
+        res.status(400).json({ error: 'Razão social e nome fantasia são obrigatórios.' });
+        return;
+      }
+      const [created] = await db
+        .insert(suppliers)
+        .values({
+          tenantId: req.tenantId!,
+          code: String(b.code || `FOR-${Date.now().toString().slice(-4)}`),
+          legalName: String(b.legalName).trim(),
+          tradeName: String(b.tradeName).trim(),
+          cnpj: String(b.cnpj ?? ''),
+          address: String(b.address ?? ''),
+          phone: String(b.phone ?? ''),
+          whatsapp: String(b.whatsapp ?? ''),
+          email: String(b.email ?? ''),
+          commercialContact: String(b.commercialContact ?? ''),
+          suppliedProductsText: String(b.suppliedProductsText ?? ''),
+          paymentTerms: String(b.paymentTerms ?? '30 dias'),
+          leadTimeDays: Number(b.leadTimeDays ?? 5),
+          notes: String(b.notes ?? ''),
+        })
+        .returning();
+      await logAudit(req, 'CREATE_SUPPLIER', 'suppliers', created.id, { tradeName: created.tradeName });
+      res.status(201).json({ supplier: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao cadastrar fornecedor.');
+    }
+  },
+);
+
+erpRouter.put(
+  '/suppliers/:id',
+  requireAuth,
+  requireRole(['admin', 'estoque']),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params['id']);
+      const b = req.body;
+      const [updated] = await db
+        .update(suppliers)
+        .set({
+          legalName: String(b.legalName ?? '').trim(),
+          tradeName: String(b.tradeName ?? '').trim(),
+          cnpj: String(b.cnpj ?? ''),
+          address: String(b.address ?? ''),
+          phone: String(b.phone ?? ''),
+          whatsapp: String(b.whatsapp ?? ''),
+          email: String(b.email ?? ''),
+          commercialContact: String(b.commercialContact ?? ''),
+          suppliedProductsText: String(b.suppliedProductsText ?? ''),
+          paymentTerms: String(b.paymentTerms ?? '30 dias'),
+          leadTimeDays: Number(b.leadTimeDays ?? 5),
+          notes: String(b.notes ?? ''),
+        })
+        .where(and(eq(suppliers.id, id), eq(suppliers.tenantId, req.tenantId!)))
+        .returning();
+      res.json({ supplier: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar fornecedor.');
+    }
+  },
+);
+
+// ============================================================
+// 7. RAW MATERIALS & INVENTORY MOVEMENTS
+// ============================================================
+erpRouter.get(
+  '/raw-materials',
+  requireAuth,
+  requireRole(['admin', 'estoque', 'producao', 'comercial']),
+  async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(rawMaterials)
+        .where(eq(rawMaterials.tenantId, req.tenantId!))
+        .orderBy(desc(rawMaterials.id));
+      res.json({ rawMaterials: rows });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar matérias-primas.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/raw-materials',
+  requireAuth,
+  requireRole(['admin', 'estoque']),
+  async (req: AuthRequest, res) => {
+    try {
+      const b = req.body;
+      if (!b.description) {
+        res.status(400).json({ error: 'Descrição da matéria-prima é obrigatória.' });
+        return;
+      }
+      const acqCost = Number(b.acquisitionCost ?? 0);
+      const [created] = await db
+        .insert(rawMaterials)
+        .values({
+          tenantId: req.tenantId!,
+          code: String(b.code || `MP-${Date.now().toString().slice(-4)}`),
+          description: String(b.description).trim(),
+          category: String(b.category ?? 'Papéis'),
+          unit: String(b.unit ?? 'un'),
+          quantity: Number(b.quantity ?? 0),
+          minStock: Number(b.minStock ?? 10),
+          maxStock: Number(b.maxStock ?? 200),
+          acquisitionCost: acqCost,
+          avgCost: Number(b.avgCost ?? acqCost),
+          supplierId: b.supplierId ? Number(b.supplierId) : null,
+          imageUrl: String(b.imageUrl ?? ''),
+          location: String(b.location ?? 'Estoque Principal'),
+        })
+        .returning();
+      res.status(201).json({ rawMaterial: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao cadastrar matéria-prima.');
+    }
+  },
+);
+
+erpRouter.put(
+  '/raw-materials/:id',
+  requireAuth,
+  requireRole(['admin', 'estoque']),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params['id']);
+      const b = req.body;
+      const [updated] = await db
+        .update(rawMaterials)
+        .set({
+          description: String(b.description ?? '').trim(),
+          category: String(b.category ?? 'Papéis'),
+          unit: String(b.unit ?? 'un'),
+          minStock: Number(b.minStock ?? 10),
+          maxStock: Number(b.maxStock ?? 200),
+          acquisitionCost: Number(b.acquisitionCost ?? 0),
+          avgCost: Number(b.avgCost ?? b.acquisitionCost ?? 0),
+          supplierId: b.supplierId ? Number(b.supplierId) : null,
+          location: String(b.location ?? 'Estoque Principal'),
+        })
+        .where(and(eq(rawMaterials.id, id), eq(rawMaterials.tenantId, req.tenantId!)))
+        .returning();
+      res.json({ rawMaterial: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar matéria-prima.');
+    }
+  },
+);
+
+erpRouter.get(
+  '/stock/movements',
+  requireAuth,
+  requireRole(['admin', 'estoque', 'producao']),
+  async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(stockMovements)
+        .where(eq(stockMovements.tenantId, req.tenantId!))
+        .orderBy(desc(stockMovements.createdAt))
+        .limit(150);
+      res.json({ movements: rows });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar movimentações de estoque.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/stock/movements',
+  requireAuth,
+  requireRole(['admin', 'estoque', 'producao']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const { itemType, itemId, movementType, quantity, unitCost, notes } = req.body;
+      const qty = Number(quantity);
+      const cost = Number(unitCost ?? 0);
+      if (!itemId || !Number.isFinite(qty) || qty <= 0) {
+        res.status(400).json({ error: 'Informe um item e uma quantidade válida.' });
+        return;
+      }
+
+      let itemName = '';
+      if (itemType === 'raw_material') {
+        const [rm] = await db
+          .select()
+          .from(rawMaterials)
+          .where(and(eq(rawMaterials.id, Number(itemId)), eq(rawMaterials.tenantId, tenantId)))
+          .limit(1);
+        if (!rm) {
+          res.status(404).json({ error: 'Matéria-prima não encontrada.' });
+          return;
+        }
+        itemName = rm.description;
+        let newQty = rm.quantity;
+        let newAvg = rm.avgCost;
+        if (movementType === 'in') {
+          const totalPrevVal = rm.quantity * rm.avgCost;
+          const totalNewVal = qty * (cost || rm.acquisitionCost);
+          newQty = rm.quantity + qty;
+          newAvg = newQty > 0 ? (totalPrevVal + totalNewVal) / newQty : cost;
+        } else if (movementType === 'out') {
+          newQty = Math.max(0, rm.quantity - qty);
+        } else if (movementType === 'adjustment') {
+          newQty = qty;
+        }
+        await db
+          .update(rawMaterials)
+          .set({
+            quantity: newQty,
+            avgCost: Number(newAvg.toFixed(2)),
+            ...(movementType === 'in' && cost > 0 ? { acquisitionCost: cost } : {}),
+          })
+          .where(eq(rawMaterials.id, rm.id));
+      } else {
+        const [prod] = await db
+          .select()
+          .from(products)
+          .where(and(eq(products.id, Number(itemId)), eq(products.tenantId, tenantId)))
+          .limit(1);
+        if (!prod) {
+          res.status(404).json({ error: 'Produto não encontrado.' });
+          return;
+        }
+        itemName = prod.name;
+        let newQty = prod.stockQty;
+        if (movementType === 'in') newQty += Math.round(qty);
+        else if (movementType === 'out') newQty = Math.max(0, newQty - Math.round(qty));
+        else if (movementType === 'adjustment') newQty = Math.round(qty);
+        await db.update(products).set({ stockQty: newQty }).where(eq(products.id, prod.id));
+      }
+
+      const [movement] = await db
+        .insert(stockMovements)
+        .values({
+          tenantId,
+          itemType: String(itemType),
+          itemId: Number(itemId),
+          itemName,
+          movementType: String(movementType),
+          quantity: qty,
+          unitCost: cost,
+          referenceType: 'manual',
+          notes: String(notes ?? ''),
+          createdBy: req.dbUser?.email ?? 'usuario',
+        })
+        .returning();
+
+      await logAudit(req, 'STOCK_MOVEMENT', 'stock_movements', movement.id, { itemName, movementType, qty });
+      res.status(201).json({ movement });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao registrar movimentação de estoque.');
+    }
+  },
+);
+
+// ============================================================
+// 8. CATEGORIES, PRODUCTS, KITS & BOM (CENTRALIZED ERP + STORE)
+// ============================================================
+erpRouter.post(
+  '/categories',
+  requireAuth,
+  requireRole(['admin', 'estoque', 'comercial']),
+  async (req: AuthRequest, res) => {
+    try {
+      const { name, description } = req.body;
+      if (!name) {
+        res.status(400).json({ error: 'Nome da categoria é obrigatório.' });
+        return;
+      }
+      const slug = String(name)
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]+/g, '-');
+      const [created] = await db
+        .insert(categories)
+        .values({ tenantId: req.tenantId!, name: String(name).trim(), slug, description: String(description ?? '') })
+        .returning();
+      res.status(201).json({ category: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao criar categoria.');
+    }
+  },
+);
+
+erpRouter.get(
+  '/products',
+  optionalAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const rows = await db
+        .select()
+        .from(products)
+        .where(eq(products.tenantId, tenantId))
+        .orderBy(desc(products.id));
+      const kits = await db.select().from(kitItems).where(eq(kitItems.tenantId, tenantId));
+      const boms = await db.select().from(productBom).where(eq(productBom.tenantId, tenantId));
+      res.json({ products: rows, kitItems: kits, productBom: boms });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar produtos.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/products',
+  requireAuth,
+  requireRole(['admin', 'estoque', 'comercial']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const b = req.body;
+      if (!b.name || !b.sku) {
+        res.status(400).json({ error: 'Nome e SKU do produto são obrigatórios.' });
+        return;
+      }
+      const rawMaterialCost = Number(b.rawMaterialCost ?? 0);
+      const productionCost = Number(b.productionCost ?? 0);
+      const laborCost = Number(b.laborCost ?? 0);
+      const operationalCost = Number(b.operationalCost ?? 0);
+      const additionalCost = Number(b.additionalCost ?? 0);
+      const computedCost =
+        rawMaterialCost + productionCost + laborCost + operationalCost + additionalCost || Number(b.cost ?? 0);
+      const salePrice = Number(b.salePrice ?? 0);
+      const taxPercent = Number(b.taxPercent ?? 6);
+      const effectivePrice = b.promoPrice ? Number(b.promoPrice) : salePrice;
+      const profitMargin =
+        effectivePrice > 0
+          ? Number((((effectivePrice - computedCost - effectivePrice * (taxPercent / 100)) / effectivePrice) * 100).toFixed(2))
+          : 0;
+
+      const [created] = await db
+        .insert(products)
+        .values({
+          tenantId,
+          code: String(b.code || `PRD-${Date.now().toString().slice(-4)}`),
+          sku: String(b.sku).trim().toUpperCase(),
+          name: String(b.name).trim(),
+          description: String(b.description ?? ''),
+          categoryId: b.categoryId ? Number(b.categoryId) : null,
+          subcategory: String(b.subcategory ?? ''),
+          brand: String(b.brand ?? ''),
+          productType: String(b.productType ?? 'physical'),
+          imageUrl: String(b.imageUrl ?? ''),
+          galleryJson: JSON.stringify(Array.isArray(b.gallery) ? b.gallery : b.imageUrl ? [b.imageUrl] : []),
+          unit: String(b.unit ?? 'un'),
+          rawMaterialCost,
+          productionCost,
+          laborCost,
+          operationalCost,
+          additionalCost,
+          taxPercent,
+          cost: computedCost,
+          salePrice,
+          promoPrice: b.promoPrice ? Number(b.promoPrice) : null,
+          profitMargin,
+          stockQty: Number(b.stockQty ?? 0),
+          minStock: Number(b.minStock ?? 5),
+          weightKg: Number(b.weightKg ?? 0.2),
+          dimensions: String(b.dimensions ?? '30x21x2 cm'),
+          productionDays: Number(b.productionDays ?? 2),
+          digitalFileUrl: String(b.digitalFileUrl ?? ''),
+          variationsJson: JSON.stringify(Array.isArray(b.variations) ? b.variations : []),
+          customizationOptionsJson: JSON.stringify(b.customizationOptions ?? {}),
+          featured: Boolean(b.featured ?? false),
+          active: b.active !== false,
+        })
+        .returning();
+
+      // Save kit components if kit
+      if (Array.isArray(b.kitComponents) && b.kitComponents.length > 0) {
+        await db.insert(kitItems).values(
+          b.kitComponents.map((k: any) => ({
+            tenantId,
+            kitProductId: created.id,
+            componentProductId: Number(k.componentProductId),
+            quantity: Number(k.quantity ?? 1),
+          })),
+        );
+      }
+
+      // Save BOM (Ficha Técnica) if provided
+      if (Array.isArray(b.bomItems) && b.bomItems.length > 0) {
+        await db.insert(productBom).values(
+          b.bomItems.map((m: any) => ({
+            tenantId,
+            productId: created.id,
+            rawMaterialId: Number(m.rawMaterialId),
+            quantityRequired: Number(m.quantityRequired ?? 1),
+          })),
+        );
+      }
+
+      await logAudit(req, 'CREATE_PRODUCT', 'products', created.id, { sku: created.sku, name: created.name });
+      res.status(201).json({ product: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao cadastrar produto.');
+    }
+  },
+);
+
+erpRouter.put(
+  '/products/:id',
+  requireAuth,
+  requireRole(['admin', 'estoque', 'comercial']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const b = req.body;
+      const rawMaterialCost = Number(b.rawMaterialCost ?? 0);
+      const productionCost = Number(b.productionCost ?? 0);
+      const laborCost = Number(b.laborCost ?? 0);
+      const operationalCost = Number(b.operationalCost ?? 0);
+      const additionalCost = Number(b.additionalCost ?? 0);
+      const computedCost =
+        rawMaterialCost + productionCost + laborCost + operationalCost + additionalCost || Number(b.cost ?? 0);
+      const salePrice = Number(b.salePrice ?? 0);
+      const taxPercent = Number(b.taxPercent ?? 6);
+      const effectivePrice = b.promoPrice ? Number(b.promoPrice) : salePrice;
+      const profitMargin =
+        effectivePrice > 0
+          ? Number((((effectivePrice - computedCost - effectivePrice * (taxPercent / 100)) / effectivePrice) * 100).toFixed(2))
+          : 0;
+
+      const [updated] = await db
+        .update(products)
+        .set({
+          sku: String(b.sku ?? '').trim().toUpperCase(),
+          name: String(b.name ?? '').trim(),
+          description: String(b.description ?? ''),
+          categoryId: b.categoryId ? Number(b.categoryId) : null,
+          subcategory: String(b.subcategory ?? ''),
+          brand: String(b.brand ?? ''),
+          productType: String(b.productType ?? 'physical'),
+          imageUrl: String(b.imageUrl ?? ''),
+          unit: String(b.unit ?? 'un'),
+          rawMaterialCost,
+          productionCost,
+          laborCost,
+          operationalCost,
+          additionalCost,
+          taxPercent,
+          cost: computedCost,
+          salePrice,
+          promoPrice: b.promoPrice ? Number(b.promoPrice) : null,
+          profitMargin,
+          stockQty: Number(b.stockQty ?? 0),
+          minStock: Number(b.minStock ?? 5),
+          weightKg: Number(b.weightKg ?? 0.2),
+          dimensions: String(b.dimensions ?? ''),
+          productionDays: Number(b.productionDays ?? 2),
+          digitalFileUrl: String(b.digitalFileUrl ?? ''),
+          featured: Boolean(b.featured ?? false),
+          active: b.active !== false,
+        })
+        .where(and(eq(products.id, id), eq(products.tenantId, tenantId)))
+        .returning();
+
+      if (Array.isArray(b.kitComponents)) {
+        await db.delete(kitItems).where(and(eq(kitItems.kitProductId, id), eq(kitItems.tenantId, tenantId)));
+        if (b.kitComponents.length > 0) {
+          await db.insert(kitItems).values(
+            b.kitComponents.map((k: any) => ({
+              tenantId,
+              kitProductId: id,
+              componentProductId: Number(k.componentProductId),
+              quantity: Number(k.quantity ?? 1),
+            })),
+          );
+        }
+      }
+
+      if (Array.isArray(b.bomItems)) {
+        await db.delete(productBom).where(and(eq(productBom.productId, id), eq(productBom.tenantId, tenantId)));
+        if (b.bomItems.length > 0) {
+          await db.insert(productBom).values(
+            b.bomItems.map((m: any) => ({
+              tenantId,
+              productId: id,
+              rawMaterialId: Number(m.rawMaterialId),
+              quantityRequired: Number(m.quantityRequired ?? 1),
+            })),
+          );
+        }
+      }
+
+      await logAudit(req, 'UPDATE_PRODUCT', 'products', id, { name: updated?.name, salePrice });
+      res.json({ product: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar produto.');
+    }
+  },
+);
+
+// ============================================================
+// 9. PRICE TABLES
+// ============================================================
+erpRouter.get(
+  '/price-tables',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(priceTables)
+        .where(eq(priceTables.tenantId, req.tenantId!))
+        .orderBy(priceTables.id);
+      res.json({ priceTables: rows });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar tabelas de preços.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/price-tables',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const b = req.body;
+      if (!b.name) {
+        res.status(400).json({ error: 'Nome da tabela de preço é obrigatório.' });
+        return;
+      }
+      const [created] = await db
+        .insert(priceTables)
+        .values({
+          tenantId: req.tenantId!,
+          name: String(b.name).trim(),
+          tableType: String(b.tableType ?? 'varejo'),
+          pricingMode: String(b.pricingMode ?? 'margin'),
+          percentValue: Number(b.percentValue ?? 40),
+          discountPercent: Number(b.discountPercent ?? 0),
+          minQuantity: Number(b.minQuantity ?? 1),
+          requiresApprovalAboveDiscount: Number(b.requiresApprovalAboveDiscount ?? 15),
+          active: true,
+          historyJson: JSON.stringify([
+            { date: new Date().toISOString(), by: req.dbUser?.email, note: 'Tabela criada' },
+          ]),
+        })
+        .returning();
+      res.status(201).json({ priceTable: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao criar tabela de preços.');
+    }
+  },
+);
+
+// ============================================================
+// 10. QUOTES (ORÇAMENTOS) + 1-CLICK CONVERSION TO SALES ORDER
+// ============================================================
+erpRouter.get(
+  '/quotes',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(quotes)
+        .where(eq(quotes.tenantId, req.tenantId!))
+        .orderBy(desc(quotes.createdAt));
+      res.json({ quotes: rows });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar orçamentos.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/quotes',
+  requireAuth,
+  requireRole(['admin', 'comercial']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const b = req.body;
+      const items = Array.isArray(b.items) ? b.items : [];
+      if (items.length === 0) {
+        res.status(400).json({ error: 'Adicione ao menos um item ao orçamento.' });
+        return;
+      }
+      const subtotal = items.reduce((a: number, i: any) => a + Number(i.quantity) * Number(i.unitPrice), 0);
+      const discount = Number(b.discount ?? 0);
+      const freight = Number(b.freight ?? 0);
+      const taxRate = Number(b.taxRate ?? 6);
+      const taxAmount = Number((((subtotal - discount) * taxRate) / 100).toFixed(2));
+      const total = Math.max(0, subtotal - discount + freight);
+
+      let customerName = String(b.customerName ?? '');
+      if (b.customerId && !customerName) {
+        const [c] = await db.select().from(customers).where(eq(customers.id, Number(b.customerId))).limit(1);
+        if (c) customerName = c.name;
+      }
+
+      const quoteNumber = `ORC-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+      const [created] = await db
+        .insert(quotes)
+        .values({
+          tenantId,
+          quoteNumber,
+          customerId: b.customerId ? Number(b.customerId) : null,
+          customerName,
+          status: String(b.status ?? 'sent'),
+          itemsJson: JSON.stringify(items),
+          subtotal,
+          discount,
+          taxAmount,
+          freight,
+          total,
+          paymentTerms: String(b.paymentTerms ?? 'PIX / Cartão em até 3x'),
+          validUntil: String(b.validUntil ?? new Date(Date.now() + 15 * 86400000).toISOString().slice(0, 10)),
+          deliveryDays: Number(b.deliveryDays ?? 5),
+          notes: String(b.notes ?? ''),
+        })
+        .returning();
+
+      await logAudit(req, 'CREATE_QUOTE', 'quotes', created.id, { quoteNumber, total });
+      res.status(201).json({ quote: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao criar orçamento.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/quotes/:id/convert',
+  requireAuth,
+  requireRole(['admin', 'comercial']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const [q] = await db
+        .select()
+        .from(quotes)
+        .where(and(eq(quotes.id, id), eq(quotes.tenantId, tenantId)))
+        .limit(1);
+      if (!q) {
+        res.status(404).json({ error: 'Orçamento não encontrado.' });
+        return;
+      }
+      if (q.convertedOrderId) {
+        res.status(409).json({ error: 'Este orçamento já foi convertido em pedido de venda.' });
+        return;
+      }
+
+      const items = safeParseJson<any[]>(q.itemsJson, []);
+      const createdOrder = await createIntegratedOrder({
+        tenantId,
+        source: 'quote',
+        customerId: q.customerId,
+        customerName: q.customerName,
+        customerEmail: '',
+        items,
+        discount: q.discount,
+        freight: q.freight,
+        paymentMethod: 'PIX',
+        installments: 1,
+        notes: `Convertido do Orçamento ${q.quoteNumber}. ${q.notes}`,
+        actorEmail: req.dbUser?.email ?? 'sistema',
+      });
+
+      await db
+        .update(quotes)
+        .set({ status: 'converted', convertedOrderId: createdOrder.id })
+        .where(eq(quotes.id, q.id));
+
+      await logAudit(req, 'CONVERT_QUOTE', 'quotes', q.id, { orderId: createdOrder.id });
+      res.status(201).json({ order: createdOrder });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao converter orçamento em pedido de venda.');
+    }
+  },
+);
+
+// ============================================================
+// INTEGRATED ORDER CREATION HELPER (STORE + ERP + QUOTES)
+// ============================================================
+async function createIntegratedOrder(params: {
+  tenantId: number;
+  source: 'store' | 'erp' | 'quote';
+  customerId: number | null;
+  customerName: string;
+  customerEmail: string;
+  items: { productId: number; quantity: number; unitPrice?: number; customization?: any }[];
+  discount?: number;
+  freight?: number;
+  couponCode?: string;
+  paymentMethod?: string;
+  installments?: number;
+  shippingAddress?: any;
+  artInstructions?: string;
+  artFileUrl?: string;
+  notes?: string;
+  idempotencyKey?: string;
+  actorEmail: string;
+}) {
+  const { tenantId } = params;
+
+  if (params.idempotencyKey) {
+    const existing = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.idempotencyKey, params.idempotencyKey))
+      .limit(1);
+    if (existing.length > 0) {
+      return existing[0];
+    }
+  }
+
+  const productIds = params.items.map((i) => Number(i.productId)).filter(Boolean);
+  const dbProducts =
+    productIds.length > 0
+      ? await db
+          .select()
+          .from(products)
+          .where(and(eq(products.tenantId, tenantId), inArray(products.id, productIds)))
+      : [];
+
+  const prodById = new Map(dbProducts.map((p) => [p.id, p]));
+  const [company] = await db.select().from(companies).where(eq(companies.id, tenantId)).limit(1);
+  const taxRate = company?.defaultTaxRate ?? 6;
+
+  let subtotal = 0;
+  const resolvedItems: any[] = [];
+
+  for (const item of params.items) {
+    const prod = prodById.get(Number(item.productId));
+    const qty = Math.max(1, Number(item.quantity || 1));
+    const unitPrice =
+      item.unitPrice !== undefined
+        ? Number(item.unitPrice)
+        : prod
+          ? Number(prod.promoPrice ?? prod.salePrice)
+          : 0;
+    const unitCost = prod ? Number(prod.cost) : 0;
+    const totalPrice = Number((qty * unitPrice).toFixed(2));
+    subtotal += totalPrice;
+
+    // Validate stock for physical products
+    if (prod && prod.productType === 'physical' && prod.stockQty - prod.reservedQty < qty) {
+      throw new Error(`Estoque insuficiente para "${prod.name}". Disponível: ${Math.max(0, prod.stockQty - prod.reservedQty)}.`);
+    }
+
+    resolvedItems.push({
+      productId: prod?.id ?? null,
+      productName: prod?.name ?? 'Item personalizado',
+      productType: prod?.productType ?? 'physical',
+      sku: prod?.sku ?? '',
+      imageUrl: prod?.imageUrl ?? '',
+      quantity: qty,
+      unitPrice,
+      unitCost,
+      totalPrice,
+      customizationJson: JSON.stringify(item.customization ?? {}),
+      digitalFileUrl: prod?.digitalFileUrl ?? '',
+      productionDays: prod?.productionDays ?? 2,
+    });
+  }
+
+  const discount = Number(params.discount ?? 0);
+  const freight = Number(params.freight ?? 0);
+  const taxAmount = Number((((subtotal - discount) * taxRate) / 100).toFixed(2));
+  const total = Math.max(0, Number((subtotal - discount + freight).toFixed(2)));
+  const maxProdDays = Math.max(...resolvedItems.map((i) => i.productionDays || 0), 0);
+  const estDate = new Date(Date.now() + (maxProdDays + 3) * 86400000).toISOString().slice(0, 10);
+
+  const orderNumber = `PED-${new Date().getFullYear()}-${String(Date.now()).slice(-5)}`;
+  const paymentRef = `PAY-${String(Date.now()).slice(-7)}`;
+
+  const [createdOrder] = await db
+    .insert(orders)
+    .values({
+      tenantId,
+      orderNumber,
+      source: params.source,
+      customerId: params.customerId,
+      customerName: params.customerName,
+      customerEmail: params.customerEmail,
+      status: 'Aguardando pagamento',
+      paymentStatus: 'pending',
+      paymentMethod: params.paymentMethod ?? 'PIX',
+      installments: Math.max(1, Number(params.installments ?? 1)),
+      paymentReference: paymentRef,
+      idempotencyKey: params.idempotencyKey ?? null,
+      subtotal,
+      discount,
+      taxAmount,
+      freight,
+      total,
+      couponCode: params.couponCode ?? '',
+      shippingAddressJson: JSON.stringify(params.shippingAddress ?? {}),
+      estimatedDelivery: estDate,
+      artInstructions: params.artInstructions ?? '',
+      artFileUrl: params.artFileUrl ?? '',
+      timelineJson: JSON.stringify([
+        {
+          status: 'Compra realizada',
+          date: new Date().toISOString().slice(0, 10),
+          note: `Pedido registrado via ${params.source === 'store' ? 'Loja Virtual' : params.source === 'quote' ? 'Conversão de Orçamento' : 'ERP Administrativo'}`,
+        },
+      ]),
+      notes: params.notes ?? '',
+    })
+    .returning();
+
+  // Insert Order Items + Reserve Stock (including Kit component stock!)
+  for (const item of resolvedItems) {
+    await db.insert(orderItems).values({
+      tenantId,
+      orderId: createdOrder.id,
+      productId: item.productId,
+      productName: item.productName,
+      productType: item.productType,
+      sku: item.sku,
+      imageUrl: item.imageUrl,
+      quantity: item.quantity,
+      unitPrice: item.unitPrice,
+      unitCost: item.unitCost,
+      totalPrice: item.totalPrice,
+      customizationJson: item.customizationJson,
+      digitalFileUrl: item.digitalFileUrl,
+    });
+
+    if (item.productId && item.productType === 'physical') {
+      const prod = prodById.get(item.productId);
+      if (prod) {
+        await db
+          .update(products)
+          .set({ reservedQty: prod.reservedQty + item.quantity })
+          .where(eq(products.id, prod.id));
+        await db.insert(stockMovements).values({
+          tenantId,
+          itemType: 'product',
+          itemId: prod.id,
+          itemName: prod.name,
+          movementType: 'reserve',
+          quantity: item.quantity,
+          unitCost: item.unitCost,
+          referenceType: 'order',
+          referenceId: createdOrder.id,
+          notes: `Reserva automática para Pedido ${orderNumber}`,
+          createdBy: params.actorEmail,
+        });
+      }
+    } else if (item.productId && item.productType === 'kit') {
+      const components = await db
+        .select()
+        .from(kitItems)
+        .where(and(eq(kitItems.tenantId, tenantId), eq(kitItems.kitProductId, item.productId)));
+      for (const comp of components) {
+        const [compProd] = await db
+          .select()
+          .from(products)
+          .where(eq(products.id, comp.componentProductId))
+          .limit(1);
+        if (compProd) {
+          const compQty = comp.quantity * item.quantity;
+          await db
+            .update(products)
+            .set({ reservedQty: compProd.reservedQty + compQty })
+            .where(eq(products.id, compProd.id));
+          await db.insert(stockMovements).values({
+            tenantId,
+            itemType: 'product',
+            itemId: compProd.id,
+            itemName: `${compProd.name} (Kit ${item.productName})`,
+            movementType: 'reserve',
+            quantity: compQty,
+            unitCost: compProd.cost,
+            referenceType: 'order',
+            referenceId: createdOrder.id,
+            notes: `Reserva de componente de kit — Pedido ${orderNumber}`,
+            createdBy: params.actorEmail,
+          });
+        }
+      }
+    }
+  }
+
+  // Create linked Financial Receivable (installments supported)
+  const inst = Math.max(1, Number(params.installments ?? 1));
+  const instAmount = Number((total / inst).toFixed(2));
+  for (let n = 1; n <= inst; n++) {
+    const due = new Date(Date.now() + (n - 1) * 30 * 86400000).toISOString().slice(0, 10);
+    await db.insert(financialTransactions).values({
+      tenantId,
+      type: 'receivable',
+      category: params.source === 'store' ? 'Vendas Loja Virtual' : 'Vendas ERP',
+      costCenter: 'Comercial',
+      expenseNature: 'variavel',
+      description: `Pedido ${orderNumber}${inst > 1 ? ` (${n}/${inst})` : ''} — ${params.customerName}`,
+      amount: instAmount,
+      paidAmount: 0,
+      dueDate: due,
+      status: 'pending',
+      paymentMethod: params.paymentMethod ?? 'PIX',
+      installmentNumber: n,
+      totalInstallments: inst,
+      referenceType: 'order',
+      referenceId: createdOrder.id,
+      customerId: params.customerId,
+    });
+  }
+
+  return createdOrder;
+}
+
+// ============================================================
+// 11. ORDERS & IDEMPOTENT PAYMENT CONFIRMATION
+// ============================================================
+erpRouter.get(
+  '/orders',
+  requireAuth,
+  requireRole([...STAFF_ROLES]),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const allOrders = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.tenantId, tenantId))
+        .orderBy(desc(orders.createdAt));
+
+      const allItems = await db
+        .select()
+        .from(orderItems)
+        .where(eq(orderItems.tenantId, tenantId));
+
+      const itemsByOrder = new Map<number, typeof allItems>();
+      for (const item of allItems) {
+        const list = itemsByOrder.get(item.orderId) ?? [];
+        list.push(item);
+        itemsByOrder.set(item.orderId, list);
+      }
+
+      res.json({
+        orders: allOrders.map((o) => ({
+          ...o,
+          items: itemsByOrder.get(o.id) ?? [],
+        })),
+      });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar pedidos de venda.');
+    }
+  },
+);
+
+erpRouter.post('/orders', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenantId!;
+    const dbUser = req.dbUser!;
+    const b = req.body;
+
+    if (!Array.isArray(b.items) || b.items.length === 0) {
+      res.status(400).json({ error: 'O pedido precisa ter pelo menos 1 item.' });
+      return;
+    }
+
+    let customerId: number | null = b.customerId ? Number(b.customerId) : null;
+    let customerName = String(b.customerName ?? dbUser.name ?? dbUser.email);
+    let customerEmail = String(b.customerEmail ?? dbUser.email);
+
+    // If customer role or storefront checkout, automatically bind to logged-in user's customer profile
+    if (b.source === 'store' || dbUser.role === 'cliente') {
+      const [linkedCustomer] = await db
+        .select()
+        .from(customers)
+        .where(and(eq(customers.userId, dbUser.id), eq(customers.tenantId, tenantId)))
+        .limit(1);
+      if (linkedCustomer) {
+        customerId = linkedCustomer.id;
+        customerName = linkedCustomer.name || customerName;
+        customerEmail = linkedCustomer.email || customerEmail;
+      } else {
+        const [newCust] = await db
+          .insert(customers)
+          .values({
+            tenantId,
+            userId: dbUser.id,
+            code: `CLI-${String(dbUser.id).padStart(4, '0')}`,
+            name: customerName,
+            email: customerEmail,
+            customerGroup: 'Loja Virtual',
+            status: 'active',
+          })
+          .returning();
+        customerId = newCust.id;
+      }
+    } else if (customerId) {
+      const [found] = await db
+        .select()
+        .from(customers)
+        .where(and(eq(customers.id, customerId), eq(customers.tenantId, tenantId)))
+        .limit(1);
+      if (found) {
+        customerName = found.name;
+        customerEmail = found.email;
+      }
+    }
+
+    // Apply coupon discount safely
+    let discount = Number(b.discount ?? 0);
+    const couponCode = String(b.couponCode ?? '').trim().toUpperCase();
+    if (couponCode === 'ARTE10' && discount === 0) {
+      const rawSubtotal = b.items.reduce(
+        (acc: number, i: any) => acc + Number(i.quantity || 1) * Number(i.unitPrice || 0),
+        0,
+      );
+      discount = Number((rawSubtotal * 0.1).toFixed(2));
+    }
+
+    const createdOrder = await createIntegratedOrder({
+      tenantId,
+      source: b.source === 'erp' && dbUser.role !== 'cliente' ? 'erp' : 'store',
+      customerId,
+      customerName,
+      customerEmail,
+      items: b.items,
+      discount,
+      freight: Number(b.freight ?? 0),
+      couponCode,
+      paymentMethod: String(b.paymentMethod ?? 'PIX'),
+      installments: Number(b.installments ?? 1),
+      shippingAddress: b.shippingAddress ?? {},
+      artInstructions: String(b.artInstructions ?? ''),
+      artFileUrl: String(b.artFileUrl ?? ''),
+      notes: String(b.notes ?? ''),
+      idempotencyKey: b.idempotencyKey ? String(b.idempotencyKey) : undefined,
+      actorEmail: dbUser.email,
+    });
+
+    await logAudit(req, 'CREATE_ORDER', 'orders', createdOrder.id, {
+      orderNumber: createdOrder.orderNumber,
+      total: createdOrder.total,
+      source: createdOrder.source,
+    });
+
+    res.status(201).json({ order: createdOrder });
+  } catch (err: any) {
+    if (err instanceof Error && err.message.includes('Estoque insuficiente')) {
+      res.status(400).json({ error: err.message });
+      return;
+    }
+    sanitizeError(res, err, 'Erro ao registrar pedido.');
+  }
+});
+
+// Idempotent Payment Confirmation (updates Order, Finance, Stock, and auto-creates Production Orders!)
+erpRouter.post('/orders/:id/confirm-payment', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenantId!;
+    const id = Number(req.params['id']);
+    const dbUser = req.dbUser!;
+
+    const [order] = await db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, id), eq(orders.tenantId, tenantId)))
+      .limit(1);
+
+    if (!order) {
+      res.status(404).json({ error: 'Pedido não encontrado.' });
+      return;
+    }
+
+    // Security: customers can only confirm payment for their own pending order (checkout simulation / webhook trigger)
+    if (dbUser.role === 'cliente') {
+      const [cust] = await db
+        .select()
+        .from(customers)
+        .where(eq(customers.userId, dbUser.id))
+        .limit(1);
+      if (!cust || order.customerId !== cust.id) {
+        res.status(403).json({ error: 'Sem permissão para este pedido.' });
+        return;
+      }
+    }
+
+    const items = await db
+      .select()
+      .from(orderItems)
+      .where(and(eq(orderItems.orderId, order.id), eq(orderItems.tenantId, tenantId)));
+
+    // Idempotency guard — NEVER duplicate financial entries, stock deduction, or production orders!
+    if (order.paymentStatus === 'confirmed') {
+      res.json({ order: { ...order, items }, alreadyConfirmed: true });
+      return;
+    }
+
+    const onlyDigital = items.length > 0 && items.every((i) => i.productType === 'digital');
+    const needsArt = items.some((i) => i.productType === 'personalized' || i.productType === 'service');
+    const nextStatus = onlyDigital
+      ? 'Concluído'
+      : needsArt && !order.artApproved
+        ? 'Aguardando arquivos'
+        : 'Pagamento confirmado';
+
+    const timeline = safeParseJson<any[]>(order.timelineJson, []);
+    timeline.push({
+      status: 'Pagamento confirmado',
+      date: new Date().toISOString().slice(0, 10),
+      note: `${order.paymentMethod} confirmado (${order.paymentReference})`,
+    });
+    if (onlyDigital) {
+      timeline.push({
+        status: 'Concluído',
+        date: new Date().toISOString().slice(0, 10),
+        note: 'Arquivos digitais liberados para download em Minha Conta',
+      });
+    }
+
+    const [updated] = await db
+      .update(orders)
+      .set({
+        paymentStatus: 'confirmed',
+        status: nextStatus,
+        timelineJson: JSON.stringify(timeline),
+        updatedAt: new Date(),
+      })
+      .where(eq(orders.id, order.id))
+      .returning();
+
+    // Update linked Financial Receivables without duplicating
+    const todayStr = new Date().toISOString().slice(0, 10);
+    const linkedTx = await db
+      .select()
+      .from(financialTransactions)
+      .where(
+        and(
+          eq(financialTransactions.tenantId, tenantId),
+          eq(financialTransactions.referenceType, 'order'),
+          eq(financialTransactions.referenceId, order.id),
+        ),
+      );
+
+    for (const tx of linkedTx) {
+      if (tx.installmentNumber === 1 || order.paymentMethod === 'PIX') {
+        await db
+          .update(financialTransactions)
+          .set({ status: 'paid', paidAmount: tx.amount, paidAt: todayStr, reconciled: true })
+          .where(eq(financialTransactions.id, tx.id));
+      }
+    }
+
+    // Finalize stock deduction (release reservation + deduct real stock) & create Production Orders
+    for (const item of items) {
+      if (item.productId && item.productType === 'physical') {
+        const [prod] = await db.select().from(products).where(eq(products.id, item.productId)).limit(1);
+        if (prod) {
+          await db
+            .update(products)
+            .set({
+              stockQty: Math.max(0, prod.stockQty - item.quantity),
+              reservedQty: Math.max(0, prod.reservedQty - item.quantity),
+            })
+            .where(eq(products.id, prod.id));
+          await db.insert(stockMovements).values({
+            tenantId,
+            itemType: 'product',
+            itemId: prod.id,
+            itemName: prod.name,
+            movementType: 'out',
+            quantity: item.quantity,
+            unitCost: item.unitCost,
+            referenceType: 'order',
+            referenceId: order.id,
+            notes: `Baixa definitiva — Pagamento confirmado Pedido ${order.orderNumber}`,
+            createdBy: dbUser.email,
+          });
+        }
+      } else if (item.productId && item.productType === 'kit') {
+        const components = await db
+          .select()
+          .from(kitItems)
+          .where(and(eq(kitItems.tenantId, tenantId), eq(kitItems.kitProductId, item.productId)));
+        for (const comp of components) {
+          const [compProd] = await db
+            .select()
+            .from(products)
+            .where(eq(products.id, comp.componentProductId))
+            .limit(1);
+          if (compProd) {
+            const compQty = comp.quantity * item.quantity;
+            await db
+              .update(products)
+              .set({
+                stockQty: Math.max(0, compProd.stockQty - compQty),
+                reservedQty: Math.max(0, compProd.reservedQty - compQty),
+              })
+              .where(eq(products.id, compProd.id));
+          }
+        }
+      }
+
+      // Automatically generate Production Order for non-digital items
+      if (item.productType !== 'digital') {
+        const opNumber = `OP-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}${item.id}`;
+        await db.insert(productionOrders).values({
+          tenantId,
+          opNumber,
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          productId: item.productId,
+          productName: item.productName,
+          quantity: item.quantity,
+          stage: item.productType === 'personalized' || item.productType === 'service' ? 'Análise dos arquivos' : 'Pedido recebido',
+          assignedTo: 'Equipe Produção',
+          deadline: order.estimatedDelivery,
+          realCost: item.unitCost * item.quantity,
+          notes: order.artInstructions ? `Instruções do cliente: ${order.artInstructions}` : '',
+        });
+      }
+    }
+
+    await logAudit(req, 'CONFIRM_PAYMENT', 'orders', order.id, {
+      orderNumber: order.orderNumber,
+      total: order.total,
+    });
+
+    res.json({ order: { ...updated, items } });
+  } catch (err) {
+    sanitizeError(res, err, 'Erro ao confirmar pagamento do pedido.');
+  }
+});
+
+erpRouter.patch(
+  '/orders/:id',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'producao', 'estoque']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const b = req.body;
+
+      const [existing] = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.id, id), eq(orders.tenantId, tenantId)))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Pedido não encontrado.' });
+        return;
+      }
+
+      const timeline = safeParseJson<any[]>(existing.timelineJson, []);
+      if (b.status && b.status !== existing.status) {
+        timeline.push({
+          status: String(b.status),
+          date: new Date().toISOString().slice(0, 10),
+          note: String(b.statusNote || `Status atualizado por ${req.dbUser?.email}`),
+        });
+      }
+
+      const [updated] = await db
+        .update(orders)
+        .set({
+          status: b.status ? String(b.status) : existing.status,
+          trackingCode: b.trackingCode !== undefined ? String(b.trackingCode) : existing.trackingCode,
+          carrier: b.carrier !== undefined ? String(b.carrier) : existing.carrier,
+          estimatedDelivery:
+            b.estimatedDelivery !== undefined ? String(b.estimatedDelivery) : existing.estimatedDelivery,
+          artPreviewUrl: b.artPreviewUrl !== undefined ? String(b.artPreviewUrl) : existing.artPreviewUrl,
+          notes: b.notes !== undefined ? String(b.notes) : existing.notes,
+          timelineJson: JSON.stringify(timeline),
+          updatedAt: new Date(),
+        })
+        .where(eq(orders.id, id))
+        .returning();
+
+      await logAudit(req, 'UPDATE_ORDER', 'orders', id, { status: updated.status, trackingCode: updated.trackingCode });
+      res.json({ order: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar pedido.');
+    }
+  },
+);
+
+// ============================================================
+// 12. CLIENT PORTAL ("MINHA CONTA" — STRICT CUSTOMER ISOLATION)
+// ============================================================
+erpRouter.get('/portal/me', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenantId!;
+    const dbUser = req.dbUser!;
+
+    let [customer] = await db
+      .select()
+      .from(customers)
+      .where(and(eq(customers.userId, dbUser.id), eq(customers.tenantId, tenantId)))
+      .limit(1);
+
+    if (!customer) {
+      const [created] = await db
+        .insert(customers)
+        .values({
+          tenantId,
+          userId: dbUser.id,
+          code: `CLI-${String(dbUser.id).padStart(4, '0')}`,
+          name: dbUser.name || dbUser.email,
+          email: dbUser.email,
+          customerGroup: 'Loja Virtual',
+          status: 'active',
+        })
+        .returning();
+      customer = created;
+    }
+
+    const myOrders = await db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.tenantId, tenantId), eq(orders.customerId, customer.id)))
+      .orderBy(desc(orders.createdAt));
+
+    const orderIds = myOrders.map((o) => o.id);
+    const myOrderItems =
+      orderIds.length > 0
+        ? await db.select().from(orderItems).where(inArray(orderItems.orderId, orderIds))
+        : [];
+
+    const myPayments = await db
+      .select()
+      .from(financialTransactions)
+      .where(and(eq(financialTransactions.tenantId, tenantId), eq(financialTransactions.customerId, customer.id)))
+      .orderBy(desc(financialTransactions.createdAt));
+
+    const myTickets = await db
+      .select()
+      .from(supportTickets)
+      .where(and(eq(supportTickets.tenantId, tenantId), eq(supportTickets.customerId, customer.id)))
+      .orderBy(desc(supportTickets.createdAt));
+
+    res.json({
+      customer,
+      orders: myOrders.map((o) => ({
+        ...o,
+        items: myOrderItems.filter((i) => i.orderId === o.id),
+      })),
+      payments: myPayments,
+      tickets: myTickets,
+    });
+  } catch (err) {
+    sanitizeError(res, err, 'Erro ao carregar dados da sua conta.');
+  }
+});
+
+erpRouter.put('/portal/profile', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenantId!;
+    const dbUser = req.dbUser!;
+    const b = req.body;
+
+    const [updated] = await db
+      .update(customers)
+      .set({
+        name: String(b.name ?? dbUser.name).trim(),
+        document: String(b.document ?? ''),
+        phone: String(b.phone ?? ''),
+        whatsapp: String(b.whatsapp ?? ''),
+        address: String(b.address ?? ''),
+        cep: String(b.cep ?? ''),
+        city: String(b.city ?? ''),
+        state: String(b.state ?? ''),
+        addressesJson: Array.isArray(b.addresses) ? JSON.stringify(b.addresses) : undefined,
+      })
+      .where(and(eq(customers.userId, dbUser.id), eq(customers.tenantId, tenantId)))
+      .returning();
+
+    res.json({ customer: updated });
+  } catch (err) {
+    sanitizeError(res, err, 'Erro ao atualizar seus dados cadastrais.');
+  }
+});
+
+erpRouter.post('/portal/orders/:id/art', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenantId!;
+    const dbUser = req.dbUser!;
+    const id = Number(req.params['id']);
+    const { artFileUrl, artInstructions, approve } = req.body;
+
+    const [customer] = await db
+      .select()
+      .from(customers)
+      .where(and(eq(customers.userId, dbUser.id), eq(customers.tenantId, tenantId)))
+      .limit(1);
+
+    if (!customer) {
+      res.status(403).json({ error: 'Cadastro de cliente não encontrado.' });
+      return;
+    }
+
+    const [order] = await db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, id), eq(orders.tenantId, tenantId), eq(orders.customerId, customer.id)))
+      .limit(1);
+
+    if (!order) {
+      res.status(404).json({ error: 'Pedido não encontrado em sua conta.' });
+      return;
+    }
+
+    const timeline = safeParseJson<any[]>(order.timelineJson, []);
+    let nextStatus = order.status;
+
+    if (approve) {
+      timeline.push({
+        status: 'Arte aprovada pelo cliente',
+        date: new Date().toISOString().slice(0, 10),
+        note: `Aprovação formal registrada por ${dbUser.email}`,
+      });
+      nextStatus = 'Em produção';
+      // Also advance linked production order to Impressão
+      await db
+        .update(productionOrders)
+        .set({ stage: 'Impressão', updatedAt: new Date() })
+        .where(and(eq(productionOrders.orderId, order.id), eq(productionOrders.tenantId, tenantId)));
+    } else {
+      timeline.push({
+        status: 'Arquivos enviados pelo cliente',
+        date: new Date().toISOString().slice(0, 10),
+        note: artFileUrl ? `Arquivo: ${artFileUrl}` : 'Instruções de arte atualizadas',
+      });
+      nextStatus = 'Em análise';
+    }
+
+    const [updated] = await db
+      .update(orders)
+      .set({
+        artFileUrl: artFileUrl !== undefined ? String(artFileUrl) : order.artFileUrl,
+        artInstructions: artInstructions !== undefined ? String(artInstructions) : order.artInstructions,
+        artApproved: approve ? true : order.artApproved,
+        artApprovedAt: approve ? new Date() : order.artApprovedAt,
+        status: nextStatus,
+        timelineJson: JSON.stringify(timeline),
+        updatedAt: new Date(),
+      })
+      .where(eq(orders.id, order.id))
+      .returning();
+
+    await logAudit(req, approve ? 'APPROVE_ART' : 'SUBMIT_ART', 'orders', order.id, {
+      orderNumber: order.orderNumber,
+      artFileUrl,
+    });
+    res.json({ order: updated });
+  } catch (err) {
+    sanitizeError(res, err, 'Erro ao enviar/aprovar arte do pedido.');
+  }
+});
+
+erpRouter.post('/portal/tickets', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenantId!;
+    const dbUser = req.dbUser!;
+    const { subject, message, orderId } = req.body;
+    if (!subject || !message) {
+      res.status(400).json({ error: 'Assunto e mensagem são obrigatórios.' });
+      return;
+    }
+    const [customer] = await db
+      .select()
+      .from(customers)
+      .where(and(eq(customers.userId, dbUser.id), eq(customers.tenantId, tenantId)))
+      .limit(1);
+
+    const [ticket] = await db
+      .insert(supportTickets)
+      .values({
+        tenantId,
+        customerId: customer?.id ?? null,
+        customerEmail: dbUser.email,
+        orderId: orderId ? Number(orderId) : null,
+        subject: String(subject).trim(),
+        message: String(message).trim(),
+      })
+      .returning();
+
+    res.status(201).json({ ticket });
+  } catch (err) {
+    sanitizeError(res, err, 'Erro ao enviar solicitação de suporte.');
+  }
+});
+
+erpRouter.get('/portal/orders/:orderId/download/:itemId', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenantId!;
+    const dbUser = req.dbUser!;
+    const orderId = Number(req.params['orderId']);
+    const itemId = Number(req.params['itemId']);
+
+    const [customer] = await db
+      .select()
+      .from(customers)
+      .where(and(eq(customers.userId, dbUser.id), eq(customers.tenantId, tenantId)))
+      .limit(1);
+
+    const [order] = await db
+      .select()
+      .from(orders)
+      .where(and(eq(orders.id, orderId), eq(orders.tenantId, tenantId)))
+      .limit(1);
+
+    if (!order || (dbUser.role === 'cliente' && (!customer || order.customerId !== customer.id))) {
+      res.status(403).json({ error: 'Download não autorizado para este usuário.' });
+      return;
+    }
+
+    if (order.paymentStatus !== 'confirmed') {
+      res.status(402).json({ error: 'O download é liberado automaticamente após a confirmação do pagamento.' });
+      return;
+    }
+
+    const [item] = await db
+      .select()
+      .from(orderItems)
+      .where(and(eq(orderItems.id, itemId), eq(orderItems.orderId, order.id)))
+      .limit(1);
+
+    if (!item || item.productType !== 'digital') {
+      res.status(404).json({ error: 'Arquivo digital não encontrado neste pedido.' });
+      return;
+    }
+
+    const content = [
+      `======================================================`,
+      `LICENÇA & ENTREGA DIGITAL VERIFICADA`,
+      `======================================================`,
+      `Pedido: ${order.orderNumber}`,
+      `Cliente: ${order.customerName} (${order.customerEmail})`,
+      `Produto: ${item.productName} (SKU: ${item.sku})`,
+      `Data de Liberação: ${new Date().toISOString()}`,
+      `Referência de Pagamento: ${order.paymentReference}`,
+      `------------------------------------------------------`,
+      `Link / Pacote de Arquivos: ${item.digitalFileUrl || 'Pacote Digital Oficial'}`,
+      `Este certificado comprova a aquisição legítima do produto digital.`,
+    ].join('\n');
+
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="licenca-${item.sku || item.id}.txt"`);
+    res.send(content);
+  } catch (err) {
+    sanitizeError(res, err, 'Erro ao liberar arquivo digital.');
+  }
+});
+
+// ============================================================
+// 13. PURCHASE ORDERS (PEDIDOS DE COMPRA + RECEBIMENTO INTEGRADO)
+// ============================================================
+erpRouter.get(
+  '/purchases',
+  requireAuth,
+  requireRole(['admin', 'estoque', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(purchaseOrders)
+        .where(eq(purchaseOrders.tenantId, req.tenantId!))
+        .orderBy(desc(purchaseOrders.createdAt));
+      res.json({ purchaseOrders: rows });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar pedidos de compra.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/purchases',
+  requireAuth,
+  requireRole(['admin', 'estoque']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const b = req.body;
+      const items = Array.isArray(b.items) ? b.items : [];
+      if (items.length === 0) {
+        res.status(400).json({ error: 'Adicione ao menos um item ao pedido de compra.' });
+        return;
+      }
+      const subtotal = items.reduce((a: number, i: any) => a + Number(i.quantity) * Number(i.unitCost), 0);
+      const freight = Number(b.freight ?? 0);
+      const total = subtotal + freight;
+
+      let supplierName = String(b.supplierName ?? '');
+      if (b.supplierId && !supplierName) {
+        const [s] = await db.select().from(suppliers).where(eq(suppliers.id, Number(b.supplierId))).limit(1);
+        if (s) supplierName = s.tradeName;
+      }
+
+      const poNumber = `PC-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+      const [created] = await db
+        .insert(purchaseOrders)
+        .values({
+          tenantId,
+          poNumber,
+          supplierId: b.supplierId ? Number(b.supplierId) : null,
+          supplierName,
+          status: String(b.status ?? 'ordered'),
+          itemsJson: JSON.stringify(items),
+          supplierQuotesJson: JSON.stringify(Array.isArray(b.supplierQuotes) ? b.supplierQuotes : []),
+          subtotal,
+          freight,
+          total,
+          paymentTerms: String(b.paymentTerms ?? '30 dias'),
+          expectedDate: String(b.expectedDate ?? new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10)),
+          notes: String(b.notes ?? ''),
+        })
+        .returning();
+
+      await logAudit(req, 'CREATE_PURCHASE_ORDER', 'purchase_orders', created.id, { poNumber, total });
+      res.status(201).json({ purchaseOrder: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao emitir pedido de compra.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/purchases/:id/receive',
+  requireAuth,
+  requireRole(['admin', 'estoque']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const [po] = await db
+        .select()
+        .from(purchaseOrders)
+        .where(and(eq(purchaseOrders.id, id), eq(purchaseOrders.tenantId, tenantId)))
+        .limit(1);
+
+      if (!po) {
+        res.status(404).json({ error: 'Pedido de compra não encontrado.' });
+        return;
+      }
+      if (po.status === 'received') {
+        res.status(409).json({ error: 'Este pedido de compra já foi recebido.' });
+        return;
+      }
+
+      const items = safeParseJson<any[]>(po.itemsJson, []);
+      for (const item of items) {
+        const qty = Number(item.quantity || 0);
+        const unitCost = Number(item.unitCost || 0);
+        if (item.rawMaterialId) {
+          const [rm] = await db
+            .select()
+            .from(rawMaterials)
+            .where(and(eq(rawMaterials.id, Number(item.rawMaterialId)), eq(rawMaterials.tenantId, tenantId)))
+            .limit(1);
+          if (rm) {
+            const newQty = rm.quantity + qty;
+            const newAvg = newQty > 0 ? (rm.quantity * rm.avgCost + qty * unitCost) / newQty : unitCost;
+            await db
+              .update(rawMaterials)
+              .set({
+                quantity: newQty,
+                acquisitionCost: unitCost,
+                avgCost: Number(newAvg.toFixed(2)),
+              })
+              .where(eq(rawMaterials.id, rm.id));
+            await db.insert(stockMovements).values({
+              tenantId,
+              itemType: 'raw_material',
+              itemId: rm.id,
+              itemName: rm.description,
+              movementType: 'in',
+              quantity: qty,
+              unitCost,
+              referenceType: 'purchase',
+              referenceId: po.id,
+              notes: `Recebimento Pedido de Compra ${po.poNumber}`,
+              createdBy: req.dbUser?.email ?? 'sistema',
+            });
+          }
+        }
+      }
+
+      // Generate linked Accounts Payable automatically
+      const dueDate = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+      await db.insert(financialTransactions).values({
+        tenantId,
+        type: 'payable',
+        category: 'Compra de Matéria-Prima',
+        costCenter: 'Produção',
+        expenseNature: 'variavel',
+        description: `Compra ${po.poNumber} — ${po.supplierName}`,
+        amount: po.total,
+        paidAmount: 0,
+        dueDate,
+        status: 'pending',
+        paymentMethod: 'Boleto',
+        referenceType: 'purchase',
+        referenceId: po.id,
+        supplierId: po.supplierId,
+      });
+
+      const [updated] = await db
+        .update(purchaseOrders)
+        .set({ status: 'received', receivedAt: new Date() })
+        .where(eq(purchaseOrders.id, po.id))
+        .returning();
+
+      await logAudit(req, 'RECEIVE_PURCHASE_ORDER', 'purchase_orders', po.id, { poNumber: po.poNumber, total: po.total });
+      res.json({ purchaseOrder: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao receber mercadorias do pedido de compra.');
+    }
+  },
+);
+
+// ============================================================
+// 14. PRODUCTION CONTROL (ORDENS DE PRODUÇÃO GRÁFICA)
+// ============================================================
+erpRouter.get(
+  '/production',
+  requireAuth,
+  requireRole(['admin', 'producao', 'comercial', 'estoque']),
+  async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(productionOrders)
+        .where(eq(productionOrders.tenantId, req.tenantId!))
+        .orderBy(desc(productionOrders.createdAt));
+      res.json({ productionOrders: rows });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar ordens de produção.');
+    }
+  },
+);
+
+erpRouter.patch(
+  '/production/:id',
+  requireAuth,
+  requireRole(['admin', 'producao']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const { stage, assignedTo, realCost, notes, consumeMaterials } = req.body;
+
+      const [existing] = await db
+        .select()
+        .from(productionOrders)
+        .where(and(eq(productionOrders.id, id), eq(productionOrders.tenantId, tenantId)))
+        .limit(1);
+
+      if (!existing) {
+        res.status(404).json({ error: 'Ordem de produção não encontrada.' });
+        return;
+      }
+
+      const nextStage = stage ? String(stage) : existing.stage;
+      let consumedList = safeParseJson<any[]>(existing.materialsConsumedJson, []);
+
+      // Deduct BOM raw materials when requested or entering Impressão
+      if (consumeMaterials && existing.productId) {
+        const bomRows = await db
+          .select()
+          .from(productBom)
+          .where(and(eq(productBom.tenantId, tenantId), eq(productBom.productId, existing.productId)));
+
+        let materialCostSum = 0;
+        const newlyConsumed: any[] = [];
+        for (const bRow of bomRows) {
+          const [rm] = await db
+            .select()
+            .from(rawMaterials)
+            .where(eq(rawMaterials.id, bRow.rawMaterialId))
+            .limit(1);
+          if (rm) {
+            const qtyUsed = Number((bRow.quantityRequired * existing.quantity).toFixed(2));
+            materialCostSum += qtyUsed * rm.avgCost;
+            await db
+              .update(rawMaterials)
+              .set({ quantity: Math.max(0, Number((rm.quantity - qtyUsed).toFixed(2))) })
+              .where(eq(rawMaterials.id, rm.id));
+            await db.insert(stockMovements).values({
+              tenantId,
+              itemType: 'raw_material',
+              itemId: rm.id,
+              itemName: rm.description,
+              movementType: 'out',
+              quantity: qtyUsed,
+              unitCost: rm.avgCost,
+              referenceType: 'production',
+              referenceId: existing.id,
+              notes: `Consumo ficha técnica — ${existing.opNumber}`,
+              createdBy: req.dbUser?.email ?? 'producao',
+            });
+            newlyConsumed.push({ material: rm.description, qty: qtyUsed, unit: rm.unit, cost: qtyUsed * rm.avgCost });
+          }
+        }
+        if (newlyConsumed.length > 0) {
+          consumedList = [...consumedList, ...newlyConsumed];
+        }
+        if (realCost === undefined && materialCostSum > 0) {
+          req.body.realCost = Number((existing.realCost + materialCostSum).toFixed(2));
+        }
+      }
+
+      const [updated] = await db
+        .update(productionOrders)
+        .set({
+          stage: nextStage,
+          assignedTo: assignedTo !== undefined ? String(assignedTo) : existing.assignedTo,
+          realCost: req.body.realCost !== undefined ? Number(req.body.realCost) : existing.realCost,
+          notes: notes !== undefined ? String(notes) : existing.notes,
+          materialsConsumedJson: JSON.stringify(consumedList),
+          updatedAt: new Date(),
+        })
+        .where(eq(productionOrders.id, id))
+        .returning();
+
+      // Synchronize linked Sales Order status so the Customer Portal updates live!
+      if (existing.orderId && stage && stage !== existing.stage) {
+        const [linkedOrder] = await db
+          .select()
+          .from(orders)
+          .where(eq(orders.id, existing.orderId))
+          .limit(1);
+        if (linkedOrder) {
+          const mappedStatus = mapProductionStageToOrderStatus(nextStage);
+          const timeline = safeParseJson<any[]>(linkedOrder.timelineJson, []);
+          timeline.push({
+            status: mappedStatus,
+            date: new Date().toISOString().slice(0, 10),
+            note: `Produção (${existing.opNumber}): ${nextStage}`,
+          });
+          await db
+            .update(orders)
+            .set({ status: mappedStatus, timelineJson: JSON.stringify(timeline), updatedAt: new Date() })
+            .where(eq(orders.id, linkedOrder.id));
+        }
+      }
+
+      await logAudit(req, 'UPDATE_PRODUCTION_STAGE', 'production_orders', id, { opNumber: existing.opNumber, stage: nextStage });
+      res.json({ productionOrder: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar etapa de produção.');
+    }
+  },
+);
+
+// ============================================================
+// 15. FINANCIAL CONTROL (AP, AR, CASH FLOW, DRE)
+// ============================================================
+erpRouter.get(
+  '/finance',
+  requireAuth,
+  requireRole(['admin', 'financeiro'], 'finance'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const rows = await db
+        .select()
+        .from(financialTransactions)
+        .where(eq(financialTransactions.tenantId, tenantId))
+        .orderBy(desc(financialTransactions.dueDate), desc(financialTransactions.id));
+
+      const todayStr = new Date().toISOString().slice(0, 10);
+      const enriched = rows.map((t) => ({
+        ...t,
+        computedStatus:
+          t.status === 'pending' && t.dueDate < todayStr ? 'overdue' : t.status,
+      }));
+
+      const totalReceived = enriched
+        .filter((t) => t.type === 'receivable' && t.status === 'paid')
+        .reduce((a, t) => a + t.paidAmount, 0);
+      const totalPaid = enriched
+        .filter((t) => t.type === 'payable' && t.status === 'paid')
+        .reduce((a, t) => a + t.paidAmount, 0);
+      const pendingReceivable = enriched
+        .filter((t) => t.type === 'receivable' && t.status === 'pending')
+        .reduce((a, t) => a + t.amount, 0);
+      const pendingPayable = enriched
+        .filter((t) => t.type === 'payable' && t.status === 'pending')
+        .reduce((a, t) => a + t.amount, 0);
+      const overdueReceivable = enriched
+        .filter((t) => t.type === 'receivable' && t.computedStatus === 'overdue')
+        .reduce((a, t) => a + t.amount, 0);
+
+      res.json({
+        transactions: enriched,
+        summary: {
+          totalReceived,
+          totalPaid,
+          balance: totalReceived - totalPaid,
+          pendingReceivable,
+          pendingPayable,
+          projectedBalance: totalReceived - totalPaid + pendingReceivable - pendingPayable,
+          overdueReceivable,
+        },
+      });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao carregar lançamentos financeiros.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/finance',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const b = req.body;
+      if (!b.description || !b.amount || !b.dueDate) {
+        res.status(400).json({ error: 'Descrição, valor e vencimento são obrigatórios.' });
+        return;
+      }
+      const isPaid = b.status === 'paid';
+      const [created] = await db
+        .insert(financialTransactions)
+        .values({
+          tenantId: req.tenantId!,
+          type: b.type === 'receivable' ? 'receivable' : 'payable',
+          category: String(b.category ?? 'Despesas Administrativas'),
+          costCenter: String(b.costCenter ?? 'Administrativo'),
+          expenseNature: String(b.expenseNature ?? 'fixa'),
+          description: String(b.description).trim(),
+          amount: Number(b.amount),
+          paidAmount: isPaid ? Number(b.amount) : 0,
+          dueDate: String(b.dueDate),
+          paidAt: isPaid ? String(b.paidAt || new Date().toISOString().slice(0, 10)) : null,
+          status: isPaid ? 'paid' : 'pending',
+          paymentMethod: String(b.paymentMethod ?? 'PIX'),
+          reconciled: Boolean(b.reconciled ?? isPaid),
+          referenceType: 'manual',
+        })
+        .returning();
+
+      await logAudit(req, 'CREATE_FINANCIAL_TX', 'financial_transactions', created.id, {
+        type: created.type,
+        amount: created.amount,
+      });
+      res.status(201).json({ transaction: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao registrar lançamento financeiro.');
+    }
+  },
+);
+
+erpRouter.patch(
+  '/finance/:id',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const [existing] = await db
+        .select()
+        .from(financialTransactions)
+        .where(and(eq(financialTransactions.id, id), eq(financialTransactions.tenantId, tenantId)))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Lançamento não encontrado.' });
+        return;
+      }
+      const b = req.body;
+      const markPaid = b.status === 'paid';
+      const [updated] = await db
+        .update(financialTransactions)
+        .set({
+          status: b.status ? String(b.status) : existing.status,
+          paidAmount: markPaid ? existing.amount : b.paidAmount !== undefined ? Number(b.paidAmount) : existing.paidAmount,
+          paidAt: markPaid ? new Date().toISOString().slice(0, 10) : existing.paidAt,
+          reconciled: b.reconciled !== undefined ? Boolean(b.reconciled) : markPaid ? true : existing.reconciled,
+        })
+        .where(eq(financialTransactions.id, id))
+        .returning();
+
+      await logAudit(req, 'UPDATE_FINANCIAL_TX', 'financial_transactions', id, { status: updated.status });
+      res.json({ transaction: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar lançamento financeiro.');
+    }
+  },
+);
+
+// ============================================================
+// 16. BUDGET PLANNING (ORÇADO VS REALIZADO)
+// ============================================================
+erpRouter.get(
+  '/budgets',
+  requireAuth,
+  requireRole(['admin', 'financeiro'], 'budgets'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const year = Number(req.query['year'] ?? new Date().getFullYear());
+
+      const plans = await db
+        .select()
+        .from(budgetPlans)
+        .where(and(eq(budgetPlans.tenantId, tenantId), eq(budgetPlans.year, year)))
+        .orderBy(budgetPlans.month);
+
+      const allTx = await db
+        .select()
+        .from(financialTransactions)
+        .where(eq(financialTransactions.tenantId, tenantId));
+
+      const allOrders = await db
+        .select()
+        .from(orders)
+        .where(eq(orders.tenantId, tenantId));
+
+      const comparison = Array.from({ length: 12 }, (_, idx) => {
+        const month = idx + 1;
+        const prefix = `${year}-${String(month).padStart(2, '0')}`;
+        const plan = plans.find((p) => p.month === month);
+
+        const actualRevenue = allTx
+          .filter((t) => t.type === 'receivable' && t.status !== 'cancelled' && t.dueDate.startsWith(prefix))
+          .reduce((a, t) => a + t.amount, 0);
+
+        const actualExpenses = allTx
+          .filter((t) => t.type === 'payable' && t.status !== 'cancelled' && t.dueDate.startsWith(prefix))
+          .reduce((a, t) => a + t.amount, 0);
+
+        const actualPurchases = allTx
+          .filter(
+            (t) =>
+              t.type === 'payable' &&
+              t.referenceType === 'purchase' &&
+              t.status !== 'cancelled' &&
+              t.dueDate.startsWith(prefix),
+          )
+          .reduce((a, t) => a + t.amount, 0);
+
+        const actualSalesCount = allOrders.filter(
+          (o) => o.status !== 'Cancelado' && o.createdAt && new Date(o.createdAt).toISOString().startsWith(prefix),
+        ).length;
+
+        const actualProfit = actualRevenue - actualExpenses;
+
+        return {
+          year,
+          month,
+          monthLabel: new Date(year, idx, 1).toLocaleDateString('pt-BR', { month: 'short' }),
+          targetRevenue: plan?.targetRevenue ?? 0,
+          actualRevenue,
+          targetSalesCount: plan?.targetSalesCount ?? 0,
+          actualSalesCount,
+          targetExpenses: plan?.targetExpenses ?? 0,
+          actualExpenses,
+          targetProfit: plan?.targetProfit ?? 0,
+          actualProfit,
+          targetPurchases: plan?.targetPurchases ?? 0,
+          actualPurchases,
+          targetInvestments: plan?.targetInvestments ?? 0,
+          targetCashFlow: plan?.targetCashFlow ?? 0,
+          notes: plan?.notes ?? '',
+        };
+      });
+
+      res.json({ year, comparison });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao carregar planejamento orçamentário.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/budgets',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const b = req.body;
+      const year = Number(b.year);
+      const month = Number(b.month);
+      if (!year || month < 1 || month > 12) {
+        res.status(400).json({ error: 'Ano e mês (1 a 12) válidos são obrigatórios.' });
+        return;
+      }
+
+      const existing = await db
+        .select()
+        .from(budgetPlans)
+        .where(and(eq(budgetPlans.tenantId, tenantId), eq(budgetPlans.year, year), eq(budgetPlans.month, month)))
+        .limit(1);
+
+      const payload = {
+        targetRevenue: Number(b.targetRevenue ?? 0),
+        targetSalesCount: Number(b.targetSalesCount ?? 0),
+        targetProfit: Number(b.targetProfit ?? 0),
+        targetExpenses: Number(b.targetExpenses ?? 0),
+        targetPurchases: Number(b.targetPurchases ?? 0),
+        targetInvestments: Number(b.targetInvestments ?? 0),
+        targetCashFlow: Number(b.targetCashFlow ?? 0),
+        notes: String(b.notes ?? ''),
+      };
+
+      let saved;
+      if (existing.length > 0) {
+        [saved] = await db.update(budgetPlans).set(payload).where(eq(budgetPlans.id, existing[0].id)).returning();
+      } else {
+        [saved] = await db.insert(budgetPlans).values({ tenantId, year, month, ...payload }).returning();
+      }
+
+      await logAudit(req, 'SAVE_BUDGET_PLAN', 'budget_plans', saved.id, { year, month });
+      res.json({ budgetPlan: saved });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao salvar meta orçamentária.');
+    }
+  },
+);
+
+// ============================================================
+// 17. USERS, RBAC & AUDIT LOGS
+// ============================================================
+erpRouter.get(
+  '/users',
+  requireAuth,
+  requireRole(['admin'], 'security'),
+  async (req: AuthRequest, res) => {
+    try {
+      await ensureDefaultStaffUsers(req.tenantId!);
+      const rows = await db
+        .select()
+        .from(users)
+        .where(eq(users.tenantId, req.tenantId!))
+        .orderBy(users.id);
+      res.json({ users: rows.map(sanitizeUser) });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar usuários.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/users',
+  requireAuth,
+  requireRole(['admin'], 'security'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const name = String(req.body?.name ?? '').trim();
+      const username = String(req.body?.username ?? '').trim();
+      const password = String(req.body?.password ?? '');
+      const phone = String(req.body?.phone ?? '').trim();
+      const requestedRole = String(req.body?.role ?? 'comercial') as UserRole;
+      const rawPerms = req.body?.permissions;
+
+      if (!name || !username || password.length < 3) {
+        res.status(400).json({ error: 'Nome, usuário de login e senha (mín. 3 caracteres) são obrigatórios.' });
+        return;
+      }
+
+      const allowedRoles: UserRole[] =
+        req.dbUser?.role === 'super_admin'
+          ? ['super_admin', 'admin', 'financeiro', 'comercial', 'estoque', 'producao', 'cliente']
+          : ['admin', 'financeiro', 'comercial', 'estoque', 'producao', 'cliente'];
+
+      if (!allowedRoles.includes(requestedRole)) {
+        res.status(400).json({ error: 'Nível de perfil inválido ou não permitido.' });
+        return;
+      }
+
+      const existing = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(sql`lower(${users.username}) = lower(${username})`)
+        .limit(1);
+
+      if (existing.length > 0) {
+        res.status(409).json({ error: 'Já existe um usuário cadastrado com este login.' });
+        return;
+      }
+
+      const validModuleSet = new Set<string>([...ALL_ERP_MODULES, ...(req.dbUser?.role === 'super_admin' ? ['superadmin'] : [])]);
+      const sanitizedPerms: string[] = Array.isArray(rawPerms)
+        ? rawPerms.map((p: unknown) => String(p)).filter((p) => validModuleSet.has(p))
+        : [...(DEFAULT_ROLE_PERMISSIONS[requestedRole] ?? [])];
+
+      const uid = `local:${username.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${Date.now().toString(36)}`;
+      const [created] = await db
+        .insert(users)
+        .values({
+          uid,
+          username,
+          passwordHash: hashPassword(password),
+          email: '',
+          name,
+          phone,
+          role: requestedRole,
+          permissionsJson: JSON.stringify(sanitizedPerms),
+          tenantId,
+          active: true,
+        })
+        .returning();
+
+      const safeUser = sanitizeUser(created);
+      await ensureCustomerForUser(safeUser, tenantId);
+      await logAudit(req, 'CREATE_USER', 'users', safeUser.id, {
+        username: safeUser.username,
+        role: safeUser.role,
+        permissions: sanitizedPerms,
+      });
+
+      res.status(201).json({ user: safeUser });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao cadastrar novo usuário.');
+    }
+  },
+);
+
+erpRouter.patch(
+  '/users/:id',
+  requireAuth,
+  requireRole(['admin'], 'security'),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params['id']);
+      if (!Number.isInteger(id)) {
+        res.status(400).json({ error: 'ID de usuário inválido.' });
+        return;
+      }
+
+      const [target] = await db
+        .select()
+        .from(users)
+        .where(and(eq(users.id, id), eq(users.tenantId, req.tenantId!)))
+        .limit(1);
+
+      if (!target) {
+        res.status(404).json({ error: 'Usuário não encontrado.' });
+        return;
+      }
+
+      if (target.role === 'super_admin' && req.dbUser?.role !== 'super_admin') {
+        res.status(403).json({ error: 'Somente um Desenvolvedor pode alterar esta conta.' });
+        return;
+      }
+
+      const { name, role, active, permissions, password } = req.body;
+      const allowedRoles =
+        req.dbUser?.role === 'super_admin'
+          ? ['super_admin', 'admin', 'financeiro', 'comercial', 'estoque', 'producao', 'cliente']
+          : ['admin', 'financeiro', 'comercial', 'estoque', 'producao', 'cliente'];
+
+      if (role && !allowedRoles.includes(String(role))) {
+        res.status(400).json({ error: 'Perfil de acesso inválido.' });
+        return;
+      }
+
+      const validModuleSet = new Set<string>([...ALL_ERP_MODULES, ...(req.dbUser?.role === 'super_admin' ? ['superadmin'] : [])]);
+      let nextPermissionsJson: string | undefined;
+      if (Array.isArray(permissions)) {
+        const cleaned = permissions.map((p: unknown) => String(p)).filter((p) => validModuleSet.has(p));
+        nextPermissionsJson = JSON.stringify(cleaned);
+      }
+
+      const updateFields: Partial<typeof users.$inferInsert> = {};
+      if (name && String(name).trim()) updateFields.name = String(name).trim();
+      if (role) updateFields.role = String(role);
+      if (active !== undefined) updateFields.active = Boolean(active);
+      if (nextPermissionsJson !== undefined) updateFields.permissionsJson = nextPermissionsJson;
+      if (typeof password === 'string' && password.length >= 3) {
+        updateFields.passwordHash = hashPassword(password);
+      }
+
+      const [updated] = await db
+        .update(users)
+        .set(updateFields)
+        .where(and(eq(users.id, id), eq(users.tenantId, req.tenantId!)))
+        .returning();
+
+      await logAudit(req, 'UPDATE_USER_ACCESS', 'users', id, {
+        role: updated.role,
+        active: updated.active,
+        passwordChanged: Boolean(password && password.length >= 3),
+      });
+      res.json({ user: sanitizeUser(updated) });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar permissões do usuário.');
+    }
+  },
+);
+
+erpRouter.get(
+  '/audit-logs',
+  requireAuth,
+  requireRole(['admin'], 'security'),
+  async (req: AuthRequest, res) => {
+    try {
+      const rows = await db
+        .select()
+        .from(auditLogs)
+        .where(eq(auditLogs.tenantId, req.tenantId!))
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(100);
+      res.json({ logs: rows });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao consultar registros de auditoria.');
+    }
+  },
+);
+
+// ============================================================
+// 18. REPORTS CENTER (REAL DATABASE DATASETS FOR PDF & EXCEL)
+// ============================================================
+erpRouter.get(
+  '/reports',
+  requireAuth,
+  requireRole([...STAFF_ROLES], 'reports'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const reportType = String(req.query['type'] ?? 'sales');
+      const from = req.query['from'] ? String(req.query['from']) : '';
+      const to = req.query['to'] ? String(req.query['to']) : '';
+
+      const inDateRange = (dateStr?: string | Date | null) => {
+        if (!dateStr) return true;
+        const iso = typeof dateStr === 'string' ? dateStr.slice(0, 10) : new Date(dateStr).toISOString().slice(0, 10);
+        if (from && iso < from) return false;
+        if (to && iso > to) return false;
+        return true;
+      };
+
+      if (reportType === 'sales') {
+        const rows = (await db.select().from(orders).where(eq(orders.tenantId, tenantId)).orderBy(desc(orders.createdAt)))
+          .filter((o) => inDateRange(o.createdAt))
+          .map((o) => ({
+            Pedido: o.orderNumber,
+            Data: o.createdAt ? new Date(o.createdAt).toLocaleDateString('pt-BR') : '',
+            Cliente: o.customerName,
+            Origem: o.source === 'store' ? 'Loja Virtual' : o.source === 'quote' ? 'Orçamento' : 'ERP',
+            Pagamento: `${o.paymentMethod} (${o.paymentStatus === 'confirmed' ? 'Confirmado' : 'Pendente'})`,
+            Status: o.status,
+            Total: o.total,
+          }));
+        res.json({ title: 'Relatório de Vendas por Período', columns: ['Pedido', 'Data', 'Cliente', 'Origem', 'Pagamento', 'Status', 'Total'], rows });
+        return;
+      }
+
+      if (reportType === 'financial') {
+        const rows = (await db.select().from(financialTransactions).where(eq(financialTransactions.tenantId, tenantId)).orderBy(desc(financialTransactions.dueDate)))
+          .filter((t) => inDateRange(t.dueDate))
+          .map((t) => ({
+            Vencimento: t.dueDate,
+            Tipo: t.type === 'receivable' ? 'Receita' : 'Despesa',
+            Categoria: t.category,
+            CentroCusto: t.costCenter,
+            Descricao: t.description,
+            Status: t.status === 'paid' ? 'Liquidado' : 'Pendente',
+            Valor: t.type === 'receivable' ? t.amount : -t.amount,
+          }));
+        res.json({ title: 'Relatório Financeiro — Fluxo de Caixa e Contas', columns: ['Vencimento', 'Tipo', 'Categoria', 'CentroCusto', 'Descricao', 'Status', 'Valor'], rows });
+        return;
+      }
+
+      if (reportType === 'inventory') {
+        const prods = await db.select().from(products).where(eq(products.tenantId, tenantId));
+        const raws = await db.select().from(rawMaterials).where(eq(rawMaterials.tenantId, tenantId));
+        const rows = [
+          ...prods.map((p) => ({
+            Tipo: 'Produto',
+            Codigo: p.sku,
+            Nome: p.name,
+            Disponivel: p.stockQty - p.reservedQty,
+            Minimo: p.minStock,
+            CustoUnit: p.cost,
+            ValorEstoque: Number((p.stockQty * p.cost).toFixed(2)),
+          })),
+          ...raws.map((r) => ({
+            Tipo: 'Matéria-Prima',
+            Codigo: r.code,
+            Nome: r.description,
+            Disponivel: r.quantity,
+            Minimo: r.minStock,
+            CustoUnit: r.avgCost,
+            ValorEstoque: Number((r.quantity * r.avgCost).toFixed(2)),
+          })),
+        ];
+        res.json({ title: 'Relatório de Inventário — Produtos e Matérias-Primas', columns: ['Tipo', 'Codigo', 'Nome', 'Disponivel', 'Minimo', 'CustoUnit', 'ValorEstoque'], rows });
+        return;
+      }
+
+      if (reportType === 'production') {
+        const ops = (await db.select().from(productionOrders).where(eq(productionOrders.tenantId, tenantId)).orderBy(desc(productionOrders.createdAt)))
+          .filter((op) => inDateRange(op.createdAt))
+          .map((op) => ({
+            OP: op.opNumber,
+            Pedido: op.orderNumber,
+            Produto: op.productName,
+            Qtd: op.quantity,
+            Etapa: op.stage,
+            Responsavel: op.assignedTo,
+            Prazo: op.deadline,
+            CustoReal: op.realCost,
+          }));
+        res.json({ title: 'Relatório Operacional de Produção Gráfica', columns: ['OP', 'Pedido', 'Produto', 'Qtd', 'Etapa', 'Responsavel', 'Prazo', 'CustoReal'], rows: ops });
+        return;
+      }
+
+      if (reportType === 'purchases') {
+        const pos = (await db.select().from(purchaseOrders).where(eq(purchaseOrders.tenantId, tenantId)).orderBy(desc(purchaseOrders.createdAt)))
+          .filter((p) => inDateRange(p.createdAt))
+          .map((p) => ({
+            PedidoCompra: p.poNumber,
+            Fornecedor: p.supplierName,
+            Status: p.status,
+            Condicao: p.paymentTerms,
+            Previsao: p.expectedDate,
+            Total: p.total,
+          }));
+        res.json({ title: 'Relatório de Compras e Fornecedores', columns: ['PedidoCompra', 'Fornecedor', 'Status', 'Condicao', 'Previsao', 'Total'], rows: pos });
+        return;
+      }
+
+      res.status(400).json({ error: 'Tipo de relatório não reconhecido.' });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao gerar relatório.');
+    }
+  },
+);

@@ -1,0 +1,600 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Boxes,
+  Building2,
+  Calculator,
+  ChevronRight,
+  ClipboardList,
+  Factory,
+  FileBarChart2,
+  FileText,
+  Globe,
+  LayoutDashboard,
+  LogOut,
+  Menu,
+  Moon,
+  Package,
+  Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
+  Shield,
+  ShoppingBag,
+  Store,
+  Sun,
+  Target,
+  Truck,
+  Users,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { useTheme } from '../../lib/theme.tsx';
+import type { Category, Company, DbUser } from '../../types.ts';
+import { ErpDashboard } from './ErpDashboard.tsx';
+import {
+  PricingModule,
+  ProductsAndKitsModule,
+  RawMaterialsAndStockModule,
+} from './CatalogAndStockModules.tsx';
+import {
+  CustomersModule,
+  ProductionModule,
+  PurchaseOrdersModule,
+  QuotesModule,
+  SalesOrdersModule,
+  SuppliersModule,
+} from './CommercialAndProductionModules.tsx';
+import {
+  BudgetPlanningModule,
+  CompanySettingsModule,
+  FinanceModule,
+  ReportsModule,
+  SecurityAndUsersModule,
+  SuperAdminSaasModule,
+} from './FinanceReportsAndAdminModules.tsx';
+import { PWAInstallButton } from '../PWAInstall.tsx';
+
+interface ErpShellProps {
+  company: Company | null;
+  tenants: Company[];
+  activeTenantId: number;
+  user: DbUser;
+  categories: Category[];
+  onSwitchTenant: (id: number) => void;
+  onRefreshBootstrap: () => Promise<void>;
+  onGoToStorefront: () => void;
+  onSignOut: () => void;
+}
+
+interface NavItem {
+  id: string;
+  label: string;
+  group: string;
+  icon: React.FC<{ className?: string }>;
+  roles: DbUser['role'][];
+}
+
+const NAV_ITEMS: NavItem[] = [
+  { id: 'dashboard', label: 'Dashboard', group: 'Principal', icon: LayoutDashboard, roles: ['super_admin', 'admin', 'financeiro', 'comercial', 'estoque', 'producao'] },
+  { id: 'orders', label: 'Pedidos de Venda', group: 'Comercial', icon: ShoppingBag, roles: ['super_admin', 'admin', 'comercial', 'financeiro', 'producao', 'estoque'] },
+  { id: 'quotes', label: 'Orçamentos', group: 'Comercial', icon: FileText, roles: ['super_admin', 'admin', 'comercial'] },
+  { id: 'customers', label: 'Clientes', group: 'Comercial', icon: Users, roles: ['super_admin', 'admin', 'comercial', 'financeiro'] },
+  { id: 'products', label: 'Produtos & Kits', group: 'Catálogo & Estoque', icon: Package, roles: ['super_admin', 'admin', 'estoque', 'comercial'] },
+  { id: 'pricing', label: 'Preços & Tabelas', group: 'Catálogo & Estoque', icon: Calculator, roles: ['super_admin', 'admin', 'comercial', 'financeiro'] },
+  { id: 'raw-materials', label: 'Matérias-Primas', group: 'Catálogo & Estoque', icon: Boxes, roles: ['super_admin', 'admin', 'estoque', 'producao'] },
+  { id: 'suppliers', label: 'Fornecedores', group: 'Suprimentos & Prod.', icon: Truck, roles: ['super_admin', 'admin', 'estoque', 'financeiro'] },
+  { id: 'purchases', label: 'Pedidos de Compra', group: 'Suprimentos & Prod.', icon: ClipboardList, roles: ['super_admin', 'admin', 'estoque', 'financeiro'] },
+  { id: 'production', label: 'Produção Gráfica', group: 'Suprimentos & Prod.', icon: Factory, roles: ['super_admin', 'admin', 'producao', 'comercial'] },
+  { id: 'finance', label: 'Financeiro & Caixa', group: 'Gestão Financeira', icon: Wallet, roles: ['super_admin', 'admin', 'financeiro'] },
+  { id: 'budgets', label: 'Orçamento & Metas', group: 'Gestão Financeira', icon: Target, roles: ['super_admin', 'admin', 'financeiro'] },
+  { id: 'reports', label: 'Relatórios & Notas', group: 'Gestão Financeira', icon: FileBarChart2, roles: ['super_admin', 'admin', 'financeiro', 'comercial', 'estoque', 'producao'] },
+  { id: 'company', label: 'Empresa & PIX', group: 'Administração', icon: Building2, roles: ['super_admin', 'admin'] },
+  { id: 'security', label: 'Usuários & Auditoria', group: 'Administração', icon: Shield, roles: ['super_admin', 'admin'] },
+  { id: 'superadmin', label: 'SaaS Multiempresa', group: 'Superadmin', icon: Globe, roles: ['super_admin'] },
+];
+
+export const ErpShell: React.FC<ErpShellProps> = ({
+  company,
+  tenants,
+  activeTenantId,
+  user,
+  categories,
+  onSwitchTenant,
+  onRefreshBootstrap,
+  onGoToStorefront,
+  onSignOut,
+}) => {
+  const [activeTab, setActiveTab] = useState('dashboard');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [menuSearch, setMenuSearch] = useState('');
+
+  const { prefs, isDark, toggleMode, setCustomizerOpen } = useTheme();
+  const brandColor = prefs.accent || company?.primaryColor || '#7C3AED';
+  const isLightAdaptiveSidebar = !isDark && prefs.sidebarStyle === 'adaptive-glass';
+
+  const customPermissions: string[] = (() => {
+    try {
+      const parsed = JSON.parse(user.permissionsJson || '[]');
+      return Array.isArray(parsed) ? parsed.map((p) => String(p)) : [];
+    } catch {
+      return [];
+    }
+  })();
+
+  const visibleNav = useMemo(
+    () =>
+      NAV_ITEMS.filter((item) => {
+        if (user.role === 'super_admin') return true;
+        if (item.id === 'superadmin') return false;
+        if (customPermissions.length > 0) {
+          return customPermissions.includes('*') || customPermissions.includes(item.id);
+        }
+        return item.roles.includes(user.role);
+      }),
+    [user.role, user.permissionsJson],
+  );
+
+  const filteredNav = useMemo(() => {
+    if (!menuSearch.trim()) return visibleNav;
+    const q = menuSearch.toLowerCase();
+    return visibleNav.filter(
+      (i) => i.label.toLowerCase().includes(q) || i.group.toLowerCase().includes(q),
+    );
+  }, [visibleNav, menuSearch]);
+
+  const groups = Array.from(new Set(filteredNav.map((i) => i.group)));
+  const activeNavObj = visibleNav.find((i) => i.id === activeTab) || visibleNav[0];
+  const effectiveTab = activeNavObj?.id || 'dashboard';
+
+  const renderContent = () => {
+    switch (effectiveTab) {
+      case 'dashboard':
+        return <ErpDashboard company={company} tenantId={activeTenantId} onNavigate={setActiveTab} />;
+      case 'products':
+        return (
+          <ProductsAndKitsModule
+            company={company}
+            tenantId={activeTenantId}
+            categories={categories}
+            onRefreshBootstrap={onRefreshBootstrap}
+          />
+        );
+      case 'raw-materials':
+        return <RawMaterialsAndStockModule company={company} tenantId={activeTenantId} />;
+      case 'pricing':
+        return <PricingModule company={company} tenantId={activeTenantId} />;
+      case 'customers':
+        return <CustomersModule company={company} tenantId={activeTenantId} />;
+      case 'suppliers':
+        return <SuppliersModule tenantId={activeTenantId} />;
+      case 'quotes':
+        return <QuotesModule company={company} tenantId={activeTenantId} />;
+      case 'orders':
+        return <SalesOrdersModule company={company} tenantId={activeTenantId} />;
+      case 'purchases':
+        return <PurchaseOrdersModule company={company} tenantId={activeTenantId} />;
+      case 'production':
+        return <ProductionModule company={company} tenantId={activeTenantId} />;
+      case 'finance':
+        return <FinanceModule company={company} tenantId={activeTenantId} />;
+      case 'budgets':
+        return <BudgetPlanningModule company={company} tenantId={activeTenantId} />;
+      case 'reports':
+        return <ReportsModule company={company} tenantId={activeTenantId} />;
+      case 'company':
+        return (
+          <CompanySettingsModule
+            company={company}
+            tenantId={activeTenantId}
+            onRefreshBootstrap={onRefreshBootstrap}
+          />
+        );
+      case 'security':
+        return <SecurityAndUsersModule tenantId={activeTenantId} currentUser={user} />;
+      case 'superadmin':
+        return (
+          <SuperAdminSaasModule
+            activeTenantId={activeTenantId}
+            onSwitchTenant={(id) => {
+              onSwitchTenant(id);
+              setActiveTab('dashboard');
+            }}
+          />
+        );
+      default:
+        return <ErpDashboard company={company} tenantId={activeTenantId} onNavigate={setActiveTab} />;
+    }
+  };
+
+  return (
+    <div className="min-h-screen flex erp-canvas-bg text-slate-900">
+      {/* ============================================================ */}
+      {/* MODERN FLOATING GLASSMORPHIC DESKTOP SIDEBAR                 */}
+      {/* ============================================================ */}
+      <aside
+        className={`hidden lg:flex lg:flex-col shrink-0 sticky top-3 h-[calc(100vh-1.5rem)] my-3 ml-3 rounded-2xl erp-glass-sidebar border shadow-[0_20px_50px_-12px_rgba(15,23,42,0.38)] transition-all duration-200 ease-out overflow-hidden ${
+          isLightAdaptiveSidebar
+            ? 'text-slate-700 border-white/85'
+            : 'text-slate-200 border-white/12'
+        } ${sidebarCollapsed ? 'w-[76px]' : 'w-[268px]'}`}
+      >
+        {/* Brand Header + Collapse Toggle */}
+        <div
+          className={`h-16 px-4 flex items-center justify-between border-b ${
+            isLightAdaptiveSidebar ? 'border-slate-200/70' : 'border-white/10'
+          }`}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className="w-8 h-8 rounded-xl flex items-center justify-center text-white text-xs font-extrabold shrink-0 shadow-md"
+              style={{
+                background: `linear-gradient(135deg, ${brandColor}, #1E293B)`,
+              }}
+            >
+              {(company?.tradeName || 'G').slice(0, 1).toUpperCase()}
+            </span>
+            {!sidebarCollapsed && (
+              <span
+                className={`font-display font-bold text-sm truncate tracking-tight ${
+                  isLightAdaptiveSidebar ? 'text-slate-900' : 'text-white'
+                }`}
+              >
+                {company?.tradeName || 'GrafikaOS'}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setSidebarCollapsed((c) => !c)}
+            aria-label={sidebarCollapsed ? 'Expandir menu' : 'Recolher menu'}
+            title={sidebarCollapsed ? 'Expandir menu' : 'Recolher menu'}
+            className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+              isLightAdaptiveSidebar
+                ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-900/5'
+                : 'text-slate-400 hover:text-white hover:bg-white/10'
+            }`}
+          >
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
+          </button>
+        </div>
+
+        {/* Multi-tenant selector for SuperAdmin */}
+        {!sidebarCollapsed && user.role === 'super_admin' && tenants.length > 1 && (
+          <div
+            className={`px-3.5 py-3 border-b ${
+              isLightAdaptiveSidebar ? 'border-slate-200/70' : 'border-white/10'
+            }`}
+          >
+            <label
+              className={`block text-[10px] font-semibold uppercase tracking-wider mb-1.5 ${
+                isLightAdaptiveSidebar ? 'text-slate-500' : 'text-slate-400'
+              }`}
+            >
+              Empresa Ativa
+            </label>
+            <select
+              value={activeTenantId}
+              onChange={(e) => onSwitchTenant(Number(e.target.value))}
+              className={`w-full rounded-xl border text-xs px-2.5 py-2 focus:outline-none ${
+                isLightAdaptiveSidebar
+                  ? 'bg-white/70 border-slate-200 text-slate-900'
+                  : 'bg-white/8 border-white/15 text-white focus:border-white/30'
+              }`}
+            >
+              {tenants.map((t) => (
+                <option key={t.id} value={t.id} className="bg-slate-900 text-white">
+                  {t.tradeName}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        {/* Quick Module Filter */}
+        {!sidebarCollapsed && (
+          <div className="px-3.5 pt-3.5 pb-1">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                value={menuSearch}
+                onChange={(e) => setMenuSearch(e.target.value)}
+                placeholder="Ir para módulo..."
+                className={`w-full rounded-xl border pl-8 pr-7 py-1.5 text-xs focus:outline-none transition-colors ${
+                  isLightAdaptiveSidebar
+                    ? 'bg-white/75 border-slate-200/80 text-slate-900 placeholder:text-slate-400 focus:bg-white'
+                    : 'bg-white/7 border-white/10 text-white placeholder:text-slate-400 focus:bg-white/12 focus:border-white/25'
+                }`}
+              />
+              {menuSearch && (
+                <button
+                  type="button"
+                  onClick={() => setMenuSearch('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Dynamic Navigation Menu */}
+        <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-4">
+          {groups.map((grp) => (
+            <div key={grp}>
+              {!sidebarCollapsed && (
+                <p
+                  className={`px-3 mb-1.5 text-[10px] font-semibold tracking-wider uppercase ${
+                    isLightAdaptiveSidebar ? 'text-slate-400' : 'text-slate-400/80'
+                  }`}
+                >
+                  {grp}
+                </p>
+              )}
+              <div className="space-y-1">
+                {filteredNav
+                  .filter((item) => item.group === grp)
+                  .map((item) => {
+                    const Icon = item.icon;
+                    const active = effectiveTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        title={sidebarCollapsed ? item.label : undefined}
+                        onClick={() => setActiveTab(item.id)}
+                        className={`group relative w-full flex items-center ${
+                          sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'
+                        } py-2.5 rounded-xl text-xs font-medium transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                          active
+                            ? isLightAdaptiveSidebar
+                              ? 'bg-white/95 text-slate-900 shadow-sm ring-1 ring-slate-200/80'
+                              : 'bg-white/15 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18)]'
+                            : isLightAdaptiveSidebar
+                              ? 'text-slate-600 hover:text-slate-900 hover:bg-white/60 hover:translate-x-0.5'
+                              : 'text-slate-300/80 hover:text-white hover:bg-white/8 hover:translate-x-0.5'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <span
+                            className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors ${
+                              active
+                                ? 'text-white shadow-sm'
+                                : isLightAdaptiveSidebar
+                                  ? 'bg-slate-900/5 text-slate-500 group-hover:text-slate-900 group-hover:bg-slate-900/10'
+                                  : 'bg-white/5 text-slate-400 group-hover:text-white group-hover:bg-white/10'
+                            }`}
+                            style={
+                              active
+                                ? {
+                                    backgroundColor: brandColor,
+                                    boxShadow: `0 4px 12px -2px ${brandColor}66`,
+                                  }
+                                : undefined
+                            }
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                          </span>
+                          {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                        </span>
+                        {!sidebarCollapsed && active && (
+                          <ChevronRight
+                            className={`w-3.5 h-3.5 shrink-0 ${
+                              isLightAdaptiveSidebar ? 'text-slate-500' : 'text-white/70'
+                            }`}
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+          ))}
+        </nav>
+
+        {/* Bottom Personalization, Storefront CTA & Translucent Account Strip */}
+        <div
+          className={`p-3 border-t space-y-2 ${
+            isLightAdaptiveSidebar
+              ? 'border-slate-200/70 bg-white/40'
+              : 'border-white/10 bg-white/[0.03]'
+          }`}
+        >
+          {/* Quick Theme Personalization Trigger */}
+          <button
+            type="button"
+            onClick={() => setCustomizerOpen(true)}
+            title={sidebarCollapsed ? 'Personalizar cores e tema' : undefined}
+            className={`w-full flex items-center ${
+              sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-3'
+            } rounded-xl py-2 text-xs font-semibold border transition-all duration-150 cursor-pointer ${
+              isLightAdaptiveSidebar
+                ? 'bg-white/75 hover:bg-white border-slate-200/90 text-slate-800'
+                : 'bg-white/8 hover:bg-white/14 border-white/12 text-slate-100'
+            }`}
+          >
+            <span className="flex items-center gap-2 min-w-0">
+              <Palette className="w-3.5 h-3.5 shrink-0" style={{ color: brandColor }} />
+              {!sidebarCollapsed && <span className="truncate">Personalizar Tema</span>}
+            </span>
+            {!sidebarCollapsed && (
+              <span
+                className="w-3.5 h-3.5 rounded-full border border-white/60 shadow-xs shrink-0"
+                style={{ backgroundColor: brandColor }}
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onGoToStorefront}
+            title={sidebarCollapsed ? 'Abrir Loja Virtual' : undefined}
+            className={`w-full flex items-center justify-center gap-2 rounded-xl py-2.5 text-xs font-bold shadow-sm transition-all duration-150 cursor-pointer active:scale-[0.98] ${
+              isLightAdaptiveSidebar
+                ? 'text-white hover:opacity-95'
+                : 'bg-white/95 hover:bg-white text-slate-900'
+            } ${sidebarCollapsed ? 'px-2' : 'px-3'}`}
+            style={isLightAdaptiveSidebar ? { backgroundColor: brandColor } : undefined}
+          >
+            <Store className="w-3.5 h-3.5 shrink-0" />
+            {!sidebarCollapsed && <span>Abrir Loja Virtual</span>}
+          </button>
+
+          <div
+            className={`flex items-center ${
+              sidebarCollapsed ? 'justify-center' : 'justify-between'
+            } pt-1 px-1 text-[11px] text-slate-400`}
+          >
+            {!sidebarCollapsed && (
+              <div className="min-w-0 pr-2">
+                <p
+                  className={`font-semibold truncate ${
+                    isLightAdaptiveSidebar ? 'text-slate-900' : 'text-slate-100'
+                  }`}
+                >
+                  {user.name || user.username}
+                </p>
+                <p className="text-[10px] text-slate-400 truncate">
+                  {user.username} · {user.role === 'super_admin' ? 'Desenvolvedor' : user.role}
+                </p>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={onSignOut}
+              className={`p-1.5 rounded-lg transition-colors cursor-pointer shrink-0 ${
+                isLightAdaptiveSidebar
+                  ? 'text-slate-500 hover:text-slate-900 hover:bg-slate-900/5'
+                  : 'text-slate-400 hover:text-white hover:bg-white/10'
+              }`}
+              title="Sair"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </aside>
+
+      {/* ============================================================ */}
+      {/* MAIN WORKSPACE AREA WITH FROSTED GLASS TOP BAR               */}
+      {/* ============================================================ */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="h-16 erp-glass-topbar border-b border-white/70 shadow-[0_2px_16px_rgba(15,23,42,0.04)] px-4 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              className="lg:hidden p-2 rounded-xl bg-white/80 border border-slate-200/80 text-slate-700 cursor-pointer"
+              aria-label="Abrir menu"
+            >
+              <Menu className="w-4 h-4" />
+            </button>
+            <div className="flex items-center gap-2 text-xs text-slate-500 truncate">
+              <span className="font-semibold text-slate-900 whitespace-nowrap">
+                {company?.tradeName || 'ERP'}
+              </span>
+              <span className="text-slate-300">/</span>
+              <span className="text-slate-600 truncate font-medium">
+                {activeNavObj?.group}
+              </span>
+              <span className="text-slate-300 hidden sm:inline">/</span>
+              <span className="text-slate-900 font-semibold truncate hidden sm:inline">
+                {activeNavObj?.label}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            {/* Quick Light / Dark Mode Switch */}
+            <button
+              type="button"
+              onClick={toggleMode}
+              title={isDark ? 'Alternar para Modo Claro' : 'Alternar para Modo Escuro'}
+              aria-label={isDark ? 'Alternar para Modo Claro' : 'Alternar para Modo Escuro'}
+              className="w-9 h-9 rounded-xl border border-slate-200/90 bg-white/80 hover:bg-white flex items-center justify-center text-slate-700 shadow-xs transition-all cursor-pointer shrink-0"
+            >
+              {isDark ? (
+                <Sun className="w-4 h-4 text-amber-400" />
+              ) : (
+                <Moon className="w-4 h-4 text-slate-700" />
+              )}
+            </button>
+
+            {/* Theme & Color Palette Customizer Button */}
+            <button
+              type="button"
+              onClick={() => setCustomizerOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/80 hover:bg-white px-3 py-2 text-xs font-semibold text-slate-800 shadow-xs hover:shadow-sm transition-all cursor-pointer whitespace-nowrap"
+            >
+              <span
+                className="w-3 h-3 rounded-full shrink-0 shadow-xs"
+                style={{ backgroundColor: brandColor }}
+              />
+              <Palette className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Personalizar</span>
+            </button>
+
+            <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={onGoToStorefront}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/85 hover:bg-white px-3.5 py-2 text-xs font-semibold text-slate-800 shadow-xs hover:shadow-sm transition-all cursor-pointer whitespace-nowrap"
+            >
+              <Store className="w-3.5 h-3.5" />
+              Ver Loja
+            </button>
+          </div>
+        </header>
+
+        <main
+          key={effectiveTab}
+          className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1440px] w-full mx-auto animate-store-fade-up"
+        >
+          {renderContent()}
+        </main>
+      </div>
+
+      {/* Mobile Glass Drawer for Authorized ERP Staff */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div className="fixed inset-0 bg-slate-950/55 backdrop-blur-xs" onClick={() => setMobileMenuOpen(false)} />
+          <div className="relative w-72 max-w-[85vw] erp-glass-sidebar text-slate-200 flex flex-col h-full z-10 border-r border-white/10">
+            <div className="h-14 px-4 flex items-center justify-between border-b border-white/10">
+              <span className="font-display font-bold text-sm text-white">{company?.tradeName}</span>
+              <button type="button" onClick={() => setMobileMenuOpen(false)} className="text-slate-400 hover:text-white p-1">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <nav className="flex-1 overflow-y-auto p-3 space-y-1">
+              {visibleNav.map((item) => {
+                const Icon = item.icon;
+                const active = effectiveTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      setMobileMenuOpen(false);
+                    }}
+                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-medium ${
+                      active ? 'bg-white/15 text-white' : 'text-slate-300/80 hover:bg-white/5'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                    {item.label}
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,6 @@
+{
+  "name": "GrafikaOS — ERP Gráfico, Loja Virtual e Portal do Cliente",
+  "description": "Plataforma ERP multiempresa integrada a loja virtual, vitrine digital, controle de produção gráfica, financeiro completo e portal do cliente PWA para empresas de arte digital e impressa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
