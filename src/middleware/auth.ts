@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Request, Response, NextFunction } from 'express';
 import { eq, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
+import { resolvePostgresConnectionUrl } from '../db/resolveDbUrl.ts';
 import { companies, customers, users } from '../db/schema.ts';
 
 export type UserRole =
@@ -64,10 +65,26 @@ export interface AuthRequest extends Request {
   requestedTenantNotFound?: boolean;
 }
 
-// Runtime signing secret (env var or ephemeral CSPRNG secret — never a hardcoded literal)
+// Runtime signing secret (env var, or deterministic HMAC derived from private server DB credentials
+// so tokens stay valid across Vercel Serverless cold starts & restarts — never a hardcoded literal)
 const EPHEMERAL_FALLBACK_SECRET = crypto.randomBytes(32).toString('hex');
 function getSessionSecret(): string {
-  return process.env['SESSION_SECRET'] || EPHEMERAL_FALLBACK_SECRET;
+  const explicit = process.env['SESSION_SECRET']?.trim();
+  if (explicit) return explicit;
+
+  const dbMaterial =
+    resolvePostgresConnectionUrl() ||
+    (process.env['SQL_HOST'] && process.env['SQL_PASSWORD']
+      ? `${process.env['SQL_HOST']}:${process.env['SQL_USER'] || ''}:${process.env['SQL_PASSWORD']}`
+      : '');
+  if (dbMaterial) {
+    return crypto
+      .createHmac('sha256', dbMaterial)
+      .update('grafikaos-session-hmac-key-v1')
+      .digest('hex');
+  }
+
+  return EPHEMERAL_FALLBACK_SECRET;
 }
 
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours

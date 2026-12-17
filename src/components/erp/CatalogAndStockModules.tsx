@@ -202,8 +202,8 @@ export const ProductsAndKitsModule: React.FC<ModuleProps> = ({
         headers: { 'x-tenant-id': String(tenantId) },
         body: JSON.stringify(payload),
       });
-      const json = await res.json();
-      if (!res.ok) throw new Error(json.error || 'Erro ao salvar produto.');
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(json.error || `Erro ao salvar produto (HTTP ${res.status}).`);
       setShowForm(false);
       setMsg('Produto salvo e sincronizado automaticamente com a Loja Virtual.');
       await loadData();
