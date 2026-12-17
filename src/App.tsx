@@ -136,6 +136,22 @@ function AppContent() {
 
   useEffect(() => {
     fetchBootstrap();
+
+    // Ensure any restored browser session or cached form inputs start with clean credentials
+    const clearBrowserLoginFields = () => {
+      try {
+        document
+          .querySelectorAll<HTMLInputElement>('input[type="password"], input[name^="auth_u_"]')
+          .forEach((el) => {
+            el.value = '';
+          });
+      } catch {
+        // Ignore DOM cleanup issues
+      }
+    };
+    clearBrowserLoginFields();
+    window.addEventListener('pageshow', clearBrowserLoginFields);
+    return () => window.removeEventListener('pageshow', clearBrowserLoginFields);
   }, [fetchBootstrap]);
 
   // Dynamically apply ONLY the identified SaaS tenant's title, browser favicon,

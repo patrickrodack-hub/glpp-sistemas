@@ -1206,7 +1206,21 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
       authFetch('/api/users', { headers: { 'x-tenant-id': String(tenantId) } }),
       authFetch('/api/audit-logs', { headers: { 'x-tenant-id': String(tenantId) } }),
     ]);
-    if (uRes.ok) setUsersList((await uRes.json()).users || []);
+    if (uRes.ok) {
+      const rawUsers: DbUser[] = (await uRes.json()).users || [];
+      setUsersList(
+        rawUsers.filter((u) => {
+          const uid = String(u.uid || '').trim().toLowerCase();
+          const uname = String(u.username || '').trim().toLowerCase();
+          return (
+            uid !== 'local:patrick-pessoa' &&
+            uid !== 'local:adm' &&
+            uname !== 'patrick pessoa' &&
+            uname !== 'adm'
+          );
+        }),
+      );
+    }
     if (lRes.ok) setLogs((await lRes.json()).logs || []);
   };
 
@@ -1363,7 +1377,8 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
               <label className="block text-xs font-medium text-zinc-600 mb-1">Usuário de Login *</label>
               <input
                 required
-                placeholder="Ex: maria.silva"
+                autoComplete="off"
+                placeholder=""
                 value={createForm.username}
                 onChange={(e) => setCreateForm({ ...createForm, username: e.target.value })}
                 className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm"
@@ -1375,7 +1390,8 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
                 type="password"
                 required
                 minLength={3}
-                placeholder="Mínimo 3 caracteres"
+                autoComplete="new-password"
+                placeholder=""
                 value={createForm.password}
                 onChange={(e) => setCreateForm({ ...createForm, password: e.target.value })}
                 className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm"

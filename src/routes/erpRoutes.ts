@@ -32,6 +32,7 @@ import {
   ensureCustomerForUser,
   ensureDefaultStaffUsers,
   hashPassword,
+  isHiddenSystemAccount,
   optionalAuth,
   requireAuth,
   requireRole,
@@ -992,12 +993,32 @@ erpRouter.get(
   requireRole(['admin', 'comercial', 'financeiro']),
   async (req: AuthRequest, res) => {
     try {
-      const rows = await db
-        .select()
-        .from(customers)
-        .where(eq(customers.tenantId, req.tenantId!))
-        .orderBy(desc(customers.id));
-      res.json({ customers: rows });
+      const [rows, hiddenUsers] = await Promise.all([
+        db
+          .select()
+          .from(customers)
+          .where(eq(customers.tenantId, req.tenantId!))
+          .orderBy(desc(customers.id)),
+        db
+          .select({ id: users.id, uid: users.uid, username: users.username })
+          .from(users)
+          .where(eq(users.tenantId, req.tenantId!)),
+      ]);
+      const hiddenUserIds = new Set(
+        hiddenUsers.filter((u) => isHiddenSystemAccount(u)).map((u) => u.id),
+      );
+      const visibleCustomers = rows.filter((c) => {
+        if (c.userId && hiddenUserIds.has(c.userId)) return false;
+        const n = String(c.name ?? '').trim().toLowerCase();
+        if (
+          c.customerGroup === 'Equipe Interna' &&
+          (n.includes('patrick pessoa') || n === 'administrador' || n === 'adm')
+        ) {
+          return false;
+        }
+        return true;
+      });
+      res.json({ customers: visibleCustomers });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao listar clientes.');
     }
@@ -3304,7 +3325,8 @@ erpRouter.get(
         .from(users)
         .where(eq(users.tenantId, req.tenantId!))
         .orderBy(users.id);
-      res.json({ users: rows.map(sanitizeUser) });
+      const visibleUsers = rows.filter((u) => !isHiddenSystemAccount(u)).map(sanitizeUser);
+      res.json({ users: visibleUsers });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao listar usuários.');
     }
@@ -3473,7 +3495,20 @@ erpRouter.get(
         .where(eq(auditLogs.tenantId, req.tenantId!))
         .orderBy(desc(auditLogs.createdAt))
         .limit(100);
-      res.json({ logs: rows });
+      const sanitizedLogs = rows.map((row) => {
+        const actor = String(row.userEmail ?? '').trim().toLowerCase();
+        if (
+          actor === 'patrick pessoa' ||
+          actor === 'adm' ||
+          actor === 'local:patrick-pessoa' ||
+          actor === 'local:adm' ||
+          actor.includes('patrick pessoa')
+        ) {
+          return { ...row, userEmail: 'Sistema' };
+        }
+        return row;
+      });
+      res.json({ logs: sanitizedLogs });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao consultar registros de auditoria.');
     }

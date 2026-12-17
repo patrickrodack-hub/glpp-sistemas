@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Lock, ShieldCheck, User, UserPlus, X } from 'lucide-react';
 import { loginWithCredentials, registerCustomerAccount } from '../lib/firebase.ts';
 import type { DbUser } from '../types.ts';
@@ -22,13 +22,58 @@ export const AuthModal: React.FC<AuthModalProps> = ({
   onClose,
   onSuccess,
 }) => {
+  const formNonce = useMemo(() => Math.random().toString(36).slice(2, 10), []);
   const [tab, setTab] = useState<'login' | 'register'>('login');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
+  const [autofillLocked, setAutofillLocked] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  const usernameInputRef = useRef<HTMLInputElement | null>(null);
+  const passwordInputRef = useRef<HTMLInputElement | null>(null);
+
+  const clearCredentialFields = useCallback(() => {
+    setUsername('');
+    setPassword('');
+    setAutofillLocked(true);
+    if (usernameInputRef.current) usernameInputRef.current.value = '';
+    if (passwordInputRef.current) passwordInputRef.current.value = '';
+  }, []);
+
+  // Always start blank whenever the modal opens, mode/tab switches, or page is restored in browser
+  useEffect(() => {
+    clearCredentialFields();
+    const sweepTimer = window.setTimeout(() => {
+      if (
+        document.activeElement !== usernameInputRef.current &&
+        document.activeElement !== passwordInputRef.current
+      ) {
+        clearCredentialFields();
+      }
+    }, 120);
+
+    const handlePageShow = () => {
+      clearCredentialFields();
+    };
+    window.addEventListener('pageshow', handlePageShow);
+
+    return () => {
+      window.clearTimeout(sweepTimer);
+      window.removeEventListener('pageshow', handlePageShow);
+    };
+  }, [mode, tab, clearCredentialFields]);
+
+  const unlockAutofill = () => {
+    if (autofillLocked) setAutofillLocked(false);
+  };
+
+  const handleClose = () => {
+    clearCredentialFields();
+    onClose();
+  };
 
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -41,6 +86,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         setSubmitting(false);
         return;
       }
+      clearCredentialFields();
       await onSuccess(user, mode);
     } catch (err: any) {
       setError(err.message || 'Usuário ou senha inválidos.');
@@ -63,6 +109,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
         },
         tenantId,
       );
+      clearCredentialFields();
       await onSuccess(user, 'customer');
     } catch (err: any) {
       setError(err.message || 'Não foi possível concluir o cadastro.');
@@ -73,7 +120,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="fixed inset-0 bg-black/50 backdrop-blur-[2px]" onClick={onClose} />
+      <div className="fixed inset-0 bg-black/50 backdrop-blur-[2px]" onClick={handleClose} />
       <div className="relative z-10 w-full max-w-md rounded-2xl bg-white border border-zinc-200 shadow-2xl overflow-hidden">
         {/* Header */}
         <div className="px-6 py-5 border-b border-zinc-100 flex items-start justify-between gap-4 bg-[#FAF9F7]">
@@ -107,7 +154,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleClose}
             className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-800 hover:bg-zinc-200/60 cursor-pointer"
             aria-label="Fechar janela de login"
           >
@@ -123,6 +170,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 onClick={() => {
                   setTab('login');
                   setError('');
+                  clearCredentialFields();
                 }}
                 className={`py-2 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
                   tab === 'login' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
@@ -135,6 +183,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 onClick={() => {
                   setTab('register');
                   setError('');
+                  clearCredentialFields();
                 }}
                 className={`py-2 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
                   tab === 'register' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
@@ -152,19 +201,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           )}
 
           {tab === 'login' || mode === 'admin' ? (
-            <form onSubmit={handleLogin} className="space-y-4">
+            <form onSubmit={handleLogin} autoComplete="off" className="space-y-4">
               <div>
-                <label className="block text-xs font-semibold text-zinc-700 mb-1.5">
+                <label
+                  htmlFor={`auth_u_${formNonce}`}
+                  className="block text-xs font-semibold text-zinc-700 mb-1.5"
+                >
                   Usuário de acesso
                 </label>
                 <div className="relative">
                   <User className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
+                    ref={usernameInputRef}
+                    id={`auth_u_${formNonce}`}
+                    name={`auth_u_${formNonce}`}
                     type="text"
                     required
-                    autoFocus
-                    autoComplete="username"
-                    placeholder={mode === 'admin' ? 'Ex: ADM ou Patrick Pessoa' : 'Seu nome de usuário'}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    readOnly={autofillLocked}
+                    onFocus={unlockAutofill}
+                    onPointerDown={unlockAutofill}
+                    onKeyDown={unlockAutofill}
+                    placeholder=""
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
                     className="w-full rounded-xl border border-zinc-300 pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-zinc-900"
@@ -173,16 +234,26 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-zinc-700 mb-1.5">
+                <label
+                  htmlFor={`auth_p_${formNonce}`}
+                  className="block text-xs font-semibold text-zinc-700 mb-1.5"
+                >
                   Senha
                 </label>
                 <div className="relative">
                   <Lock className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
                   <input
+                    ref={passwordInputRef}
+                    id={`auth_p_${formNonce}`}
+                    name={`auth_p_${formNonce}`}
                     type="password"
                     required
-                    autoComplete="current-password"
-                    placeholder="Digite sua senha"
+                    autoComplete="new-password"
+                    readOnly={autofillLocked}
+                    onFocus={unlockAutofill}
+                    onPointerDown={unlockAutofill}
+                    onKeyDown={unlockAutofill}
+                    placeholder=""
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     className="w-full rounded-xl border border-zinc-300 pl-9 pr-3 py-2.5 text-sm focus:outline-none focus:border-zinc-900"
@@ -204,7 +275,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               </button>
             </form>
           ) : (
-            <form onSubmit={handleRegister} className="space-y-3.5">
+            <form onSubmit={handleRegister} autoComplete="off" className="space-y-3.5">
               <div>
                 <label className="block text-xs font-semibold text-zinc-700 mb-1">
                   Nome completo *
@@ -212,6 +283,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 <input
                   type="text"
                   required
+                  autoComplete="off"
                   placeholder="Seu nome completo"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
@@ -223,9 +295,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   Usuário de login *
                 </label>
                 <input
+                  ref={usernameInputRef}
+                  name={`reg_u_${formNonce}`}
                   type="text"
                   required
-                  placeholder="Escolha um nome de usuário"
+                  autoComplete="off"
+                  readOnly={autofillLocked}
+                  onFocus={unlockAutofill}
+                  onPointerDown={unlockAutofill}
+                  onKeyDown={unlockAutofill}
+                  placeholder=""
                   value={username}
                   onChange={(e) => setUsername(e.target.value)}
                   className="w-full rounded-xl border border-zinc-300 px-3 py-2.5 text-sm focus:outline-none focus:border-zinc-900"
@@ -237,6 +316,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                 </label>
                 <input
                   type="text"
+                  autoComplete="off"
                   placeholder="(11) 99999-9999"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
@@ -248,10 +328,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   Senha *
                 </label>
                 <input
+                  ref={passwordInputRef}
+                  name={`reg_p_${formNonce}`}
                   type="password"
                   required
                   minLength={3}
-                  placeholder="Mínimo de 3 caracteres"
+                  autoComplete="new-password"
+                  readOnly={autofillLocked}
+                  onFocus={unlockAutofill}
+                  onPointerDown={unlockAutofill}
+                  onKeyDown={unlockAutofill}
+                  placeholder=""
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   className="w-full rounded-xl border border-zinc-300 px-3 py-2.5 text-sm focus:outline-none focus:border-zinc-900"

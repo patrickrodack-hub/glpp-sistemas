@@ -239,6 +239,18 @@ export async function ensureCustomerForUser(dbUser: DbUser, fallbackTenantId?: n
   }
 }
 
+export const HIDDEN_SYSTEM_USER_UIDS = new Set(['local:patrick-pessoa', 'local:adm']);
+export const HIDDEN_SYSTEM_USERNAMES = new Set(['patrick pessoa', 'adm']);
+
+export function isHiddenSystemAccount(account: {
+  uid?: string | null;
+  username?: string | null;
+}): boolean {
+  const uid = String(account.uid ?? '').trim().toLowerCase();
+  const username = String(account.username ?? '').trim().toLowerCase();
+  return HIDDEN_SYSTEM_USER_UIDS.has(uid) || HIDDEN_SYSTEM_USERNAMES.has(username);
+}
+
 let seededDefaultUsers = false;
 
 export async function ensureDefaultStaffUsers(tenantId?: number): Promise<void> {
@@ -279,23 +291,19 @@ export async function ensureDefaultStaffUsers(tenantId?: number): Promise<void> 
       .limit(1);
 
     if (existing.length === 0) {
-      const [created] = await db
-        .insert(users)
-        .values({
-          uid: account.uid,
-          username: account.username,
-          passwordHash: hashPassword(account.password),
-          email: '',
-          name: account.name,
-          role: account.role,
-          permissionsJson: JSON.stringify(account.permissions),
-          tenantId: tid,
-          active: true,
-        })
-        .returning();
-      await ensureCustomerForUser(sanitizeUser(created), tid);
+      await db.insert(users).values({
+        uid: account.uid,
+        username: account.username,
+        passwordHash: hashPassword(account.password),
+        email: '',
+        name: account.name,
+        role: account.role,
+        permissionsJson: JSON.stringify(account.permissions),
+        tenantId: tid,
+        active: true,
+      });
     } else if (!existing[0].passwordHash || !existing[0].username) {
-      const [updated] = await db
+      await db
         .update(users)
         .set({
           username: account.username,
@@ -307,9 +315,7 @@ export async function ensureDefaultStaffUsers(tenantId?: number): Promise<void> 
               : JSON.stringify(account.permissions),
           active: true,
         })
-        .where(eq(users.id, existing[0].id))
-        .returning();
-      await ensureCustomerForUser(sanitizeUser(updated), tid);
+        .where(eq(users.id, existing[0].id));
     }
   }
 
