@@ -8,6 +8,8 @@ import { OfflineIndicator } from './components/PWAInstall.tsx';
 import { ThemeProvider, useTheme } from './lib/theme.tsx';
 import { ThemeCustomizerDrawer } from './components/ThemeCustomizerDrawer.tsx';
 
+import { getLockedTenantId, setLockedTenantId } from './lib/api.ts';
+
 const ERP_ROLES = ['super_admin', 'admin', 'financeiro', 'comercial', 'estoque', 'producao'];
 
 function readInitialTenantFromUrl(): { tenantId?: number; slug?: string } {
@@ -17,10 +19,17 @@ function readInitialTenantFromUrl(): { tenantId?: number; slug?: string } {
     const slugRaw = params.get('empresa') || params.get('slug');
     if (idRaw) {
       const parsed = Number.parseInt(idRaw, 10);
-      if (Number.isInteger(parsed) && parsed > 0) return { tenantId: parsed };
+      if (Number.isInteger(parsed) && parsed > 0) {
+        setLockedTenantId(parsed);
+        return { tenantId: parsed };
+      }
     }
     if (slugRaw && slugRaw.trim()) {
       return { slug: slugRaw.trim().toLowerCase() };
+    }
+    const locked = getLockedTenantId();
+    if (locked && locked > 0) {
+      return { tenantId: locked };
     }
   } catch {
     // Ignore URL parsing errors
@@ -28,15 +37,36 @@ function readInitialTenantFromUrl(): { tenantId?: number; slug?: string } {
   return {};
 }
 
-function upsertHeadLink(rel: string, href: string, type?: string) {
-  let el = document.querySelector<HTMLLinkElement>(`link[rel="${rel}"]`);
+function syncTenantInBrowserUrl(tenantId: number) {
+  if (!Number.isInteger(tenantId) || tenantId <= 0) return;
+  setLockedTenantId(tenantId);
+  try {
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('tenant') !== String(tenantId)) {
+      url.searchParams.set('tenant', String(tenantId));
+      url.searchParams.delete('tenantId');
+      url.searchParams.delete('empresa');
+      url.searchParams.delete('slug');
+      window.history.replaceState({}, '', url.toString());
+    }
+  } catch {
+    // Ignore history API issues
+  }
+}
+
+function upsertHeadLink(rel: string, href: string, opts?: { type?: string; sizes?: string }) {
+  const selector = opts?.sizes
+    ? `link[rel="${rel}"][sizes="${opts.sizes}"]`
+    : `link[rel="${rel}"]:not([sizes])`;
+  let el = document.querySelector<HTMLLinkElement>(selector);
   if (!el) {
     el = document.createElement('link');
     el.rel = rel;
+    if (opts?.sizes) el.setAttribute('sizes', opts.sizes);
     document.head.appendChild(el);
   }
   el.href = href;
-  if (type) el.type = type;
+  if (opts?.type) el.type = opts.type;
 }
 
 function upsertHeadMeta(name: string, content: string) {
@@ -85,6 +115,7 @@ function AppContent() {
         setTenants(data.tenants || []);
         if (data.company?.id) {
           setActiveTenantId(data.company.id);
+          syncTenantInBrowserUrl(data.company.id);
           syncCompanyDefaultAccent(data.company.primaryColor);
           document.documentElement.style.setProperty(
             '--brand-accent',
@@ -108,14 +139,18 @@ function AppContent() {
   }, [fetchBootstrap]);
 
   // Dynamically apply ONLY the identified SaaS tenant's title, browser favicon,
-  // iOS apple-touch-icon, Android/Desktop PWA manifest & theme color
+  // full iOS apple-touch-icon matrix (180/152/167px PNG), Android/Desktop PWA manifest & theme color
   useEffect(() => {
     if (!company) return;
     const brandName = (company.tradeName || company.legalName || '').trim();
     if (brandName) {
       document.title = brandName;
       upsertHeadMeta('apple-mobile-web-app-title', brandName);
+      upsertHeadMeta('application-name', brandName);
     }
+    upsertHeadMeta('apple-mobile-web-app-capable', 'yes');
+    upsertHeadMeta('mobile-web-app-capable', 'yes');
+    upsertHeadMeta('apple-mobile-web-app-status-bar-style', 'black-translucent');
     if (company.primaryColor) {
       upsertHeadMeta('theme-color', company.primaryColor);
     }
@@ -125,11 +160,21 @@ function AppContent() {
     const httpIconUrl = `/api/company/icon?tenantId=${company.id}&v=${encodeURIComponent(versionKey)}`;
     const manifestUrl = `/api/manifest.webmanifest?tenantId=${company.id}&v=${encodeURIComponent(versionKey)}`;
 
-    if (iconSource) {
-      upsertHeadLink('icon', iconSource.startsWith('data:image/') ? iconSource : httpIconUrl);
-      upsertHeadLink('shortcut icon', iconSource.startsWith('data:image/') ? iconSource : httpIconUrl);
-      upsertHeadLink('apple-touch-icon', httpIconUrl);
-    }
+    const faviconUrl = iconSource
+      ? iconSource.startsWith('data:image/')
+        ? iconSource
+        : httpIconUrl
+      : '/pwa-192x192.png';
+
+    // Always point iOS apple-touch-icon to a real PNG HTTP endpoint (never data URI / SVG)
+    const iosTouchIconUrl = iconSource ? httpIconUrl : '/pwa-192x192.png';
+
+    upsertHeadLink('icon', faviconUrl);
+    upsertHeadLink('shortcut icon', faviconUrl);
+    upsertHeadLink('apple-touch-icon', iosTouchIconUrl);
+    upsertHeadLink('apple-touch-icon', iosTouchIconUrl, { sizes: '180x180' });
+    upsertHeadLink('apple-touch-icon', iosTouchIconUrl, { sizes: '152x152' });
+    upsertHeadLink('apple-touch-icon', iosTouchIconUrl, { sizes: '167x167' });
     upsertHeadLink('manifest', manifestUrl);
   }, [company]);
 
@@ -137,6 +182,7 @@ function AppContent() {
 
   const handleOpenAdminAccess = () => {
     if (canAccessErp) {
+      syncTenantInBrowserUrl(activeTenantId);
       setMode('erp');
     } else {
       setAuthModalMode('admin');
@@ -150,10 +196,13 @@ function AppContent() {
   const handleAuthSuccess = async (authenticatedUser: DbUser, targetMode: 'admin' | 'customer') => {
     setAuthModalMode(null);
     setUser(authenticatedUser);
+    // Always preserve the URL-identified tenant ID for super_admin; lock regular users to their assigned tenant ID
+    const urlLocked = readInitialTenantFromUrl().tenantId;
     const nextTenant =
       authenticatedUser.role === 'super_admin'
-        ? activeTenantId
-        : authenticatedUser.tenantId || activeTenantId;
+        ? urlLocked || activeTenantId
+        : authenticatedUser.tenantId || urlLocked || activeTenantId;
+    syncTenantInBrowserUrl(nextTenant);
     await fetchBootstrap(nextTenant);
     if (targetMode === 'admin' && ERP_ROLES.includes(authenticatedUser.role)) {
       setMode('erp');
@@ -169,14 +218,7 @@ function AppContent() {
 
   const handleSwitchTenant = async (newTenantId: number) => {
     setActiveTenantId(newTenantId);
-    try {
-      const url = new URL(window.location.href);
-      url.searchParams.set('tenant', String(newTenantId));
-      url.searchParams.delete('empresa');
-      window.history.replaceState({}, '', url.toString());
-    } catch {
-      // Ignore history API issues
-    }
+    syncTenantInBrowserUrl(newTenantId);
     await fetchBootstrap(newTenantId);
   };
 

@@ -53,8 +53,13 @@ import { PWAInstallButton } from './PWAInstall.tsx';
 import { PixPaymentCard } from './PixPaymentCard.tsx';
 import { getCompanyPixConfig, normalizePixKey, PIX_KEY_TYPE_LABELS } from '../lib/pix.ts';
 import { generateOrderPdf, generateSalesReceiptPdf } from '../lib/pdfExport.ts';
-import { StorefrontHeroSlider, type HeroSlideAction } from './StorefrontHeroSlider.tsx';
+import {
+  parseWebsiteConfig,
+  StorefrontHeroSlider,
+  type HeroSlideAction,
+} from './StorefrontHeroSlider.tsx';
 import { ProductQuickViewModal, StorefrontProductCard } from './StorefrontProductCard.tsx';
+import { PostPaymentSellerContact } from './PostPaymentSellerContact.tsx';
 
 interface StorefrontProps {
   company: Company | null;
@@ -180,6 +185,10 @@ export const Storefront: React.FC<StorefrontProps> = ({
   const currency = company?.currency || 'BRL';
   const brandPrimary = prefs.accent || company?.primaryColor || '#E74C3C';
   const [brandFirst, brandRest] = splitBrandName(company?.tradeName || company?.legalName || '');
+  const websiteConfig = useMemo(
+    () => parseWebsiteConfig(company?.websiteConfigJson),
+    [company?.websiteConfigJson],
+  );
 
   const toggleWishlist = (productId: number) => {
     setWishlistIds((prev) => {
@@ -383,6 +392,27 @@ export const Storefront: React.FC<StorefrontProps> = ({
       window.scrollTo({ top: 0, behavior: 'smooth' });
       return;
     }
+    if (action.type === 'account') {
+      setView('account');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
+    if (action.type === 'whatsapp') {
+      const digits = (company?.whatsapp || company?.phone || '').replace(/\D/g, '');
+      if (digits) {
+        const waNum = digits.length === 10 || digits.length === 11 ? `55${digits}` : digits;
+        const a = document.createElement('a');
+        a.href = `https://wa.me/${waNum}?text=${encodeURIComponent(`Olá! Vim pelo site da ${company?.tradeName || 'loja'} e gostaria de atendimento.`)}`;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        return;
+      }
+      setView('account');
+      return;
+    }
     setSelectedCategoryId('all');
     setSearchQuery('');
     setView('catalog');
@@ -556,6 +586,14 @@ export const Storefront: React.FC<StorefrontProps> = ({
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F6F7F9] text-[#1F242D] pb-20 md:pb-0">
+      {websiteConfig.announcementText && (
+        <div
+          className="w-full py-1.5 px-4 text-center text-xs font-semibold text-white"
+          style={{ backgroundColor: brandPrimary }}
+        >
+          {websiteConfig.announcementText}
+        </div>
+      )}
       {/* ============================================================ */}
       {/* 1. FLATASTIC-INSPIRED TOP UTILITY BAR (DESKTOP)              */}
       {/* ============================================================ */}
@@ -721,6 +759,9 @@ export const Storefront: React.FC<StorefrontProps> = ({
                 {wishlistIds.length}
               </span>
             </button>
+
+            {/* OS-Aware App Installer (Windows, macOS, Android & iOS) */}
+            <PWAInstallButton company={company} compact />
 
             {/* Visible Admin ERP Access Button */}
             <button
@@ -902,9 +943,16 @@ export const Storefront: React.FC<StorefrontProps> = ({
       {view === 'home' && (
         <main className="flex-1">
           {/* A. Full-Width Dynamic Hero Campaign Slider */}
-          <StorefrontHeroSlider onSlideAction={handleHeroAction} />
+          {websiteConfig.showHeroSlider !== false && (
+            <StorefrontHeroSlider
+              onSlideAction={handleHeroAction}
+              websiteConfig={websiteConfig}
+              brandPrimary={brandPrimary}
+            />
+          )}
 
           {/* B. 4-Column Sales Value Strip */}
+          {websiteConfig.showBenefitsBar !== false && (
           <section className="bg-white border-b border-zinc-200/80">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
               {[
@@ -951,6 +999,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
               })}
             </div>
           </section>
+          )}
 
           {/* C. "TODOS OS PRODUTOS" — Flatastic Tabbed Product Showcase */}
           <section
@@ -961,10 +1010,11 @@ export const Storefront: React.FC<StorefrontProps> = ({
               <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
                 <div>
                   <h2 className="font-display text-2xl sm:text-[1.65rem] font-light tracking-wide text-[#2B323C] uppercase">
-                    TODOS OS PRODUTOS
+                    {websiteConfig.showcaseTitle || 'TODOS OS PRODUTOS'}
                   </h2>
                   <p className="text-xs sm:text-sm text-zinc-500 mt-0.5">
-                    Escolha a categoria, espie os acabamentos e monte seu pedido em segundos.
+                    {websiteConfig.showcaseSubtitle ||
+                      'Escolha a categoria, espie os acabamentos e monte seu pedido em segundos.'}
                   </p>
                 </div>
 
@@ -1050,13 +1100,13 @@ export const Storefront: React.FC<StorefrontProps> = ({
                 <div className="lg:col-span-5 p-6 sm:p-9 flex flex-col justify-between bg-[#2B323C] text-white space-y-5">
                   <div className="space-y-3">
                     <p className="text-xs font-bold uppercase tracking-wider text-[#F5B041]">
-                      Destaque Corporativo · Cupom ARTE10
+                      {websiteConfig.kitsBannerTitle || 'Destaque Corporativo · Cupom ARTE10'}
                     </p>
                     <h2 className="font-display text-2xl sm:text-3xl font-bold leading-tight [text-wrap:balance]">
                       {kitsProducts[0].name}
                     </h2>
                     <p className="text-sm text-zinc-300 leading-relaxed">
-                      {kitsProducts[0].description}
+                      {websiteConfig.kitsBannerSubtitle || kitsProducts[0].description}
                     </p>
                   </div>
 
@@ -1448,30 +1498,43 @@ export const Storefront: React.FC<StorefrontProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-4 space-y-3">
-                  <p className="text-xs font-medium text-emerald-900">
-                    Pagamento confirmado com sucesso! Seu pedido já foi integrado ao financeiro, estoque e produção, e sua Nota de Venda (Sem Valor Fiscal) foi liberada.
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <button
-                      type="button"
-                      onClick={() => generateSalesReceiptPdf(company, createdOrder)}
-                      className="inline-flex items-center gap-1.5 rounded-[4px] bg-emerald-700 hover:bg-emerald-800 px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
-                    >
-                      <ReceiptText className="w-3.5 h-3.5" />
-                      Baixar Nota de Venda (Sem Valor Fiscal)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void generateOrderPdf(company, createdOrder);
-                      }}
-                      className="inline-flex items-center gap-1.5 rounded-[4px] border border-emerald-700 bg-white hover:bg-emerald-100 px-3.5 py-2 text-xs font-semibold text-emerald-900 cursor-pointer"
-                    >
-                      <FileDown className="w-3.5 h-3.5" />
-                      Baixar Pedido Oficial (PDF)
-                    </button>
+                <div className="space-y-4">
+                  <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-4 space-y-3">
+                    <p className="text-xs font-medium text-emerald-900">
+                      Pagamento confirmado com sucesso! Seu pedido já foi integrado ao financeiro, estoque e produção, e sua Nota de Venda (Sem Valor Fiscal) foi liberada.
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => generateSalesReceiptPdf(company, createdOrder)}
+                        className="inline-flex items-center gap-1.5 rounded-[4px] bg-emerald-700 hover:bg-emerald-800 px-3.5 py-2 text-xs font-bold text-white cursor-pointer"
+                      >
+                        <ReceiptText className="w-3.5 h-3.5" />
+                        Baixar Nota de Venda (Sem Valor Fiscal)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void generateOrderPdf(company, createdOrder);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-[4px] border border-emerald-700 bg-white hover:bg-emerald-100 px-3.5 py-2 text-xs font-semibold text-emerald-900 cursor-pointer"
+                      >
+                        <FileDown className="w-3.5 h-3.5" />
+                        Baixar Pedido Oficial (PDF)
+                      </button>
+                    </div>
                   </div>
+
+                  {/* Post-payment direct contact with Seller & Personalization File Upload */}
+                  <PostPaymentSellerContact
+                    company={company}
+                    order={createdOrder}
+                    customer={portalCustomer}
+                    user={user}
+                    onSent={() => {
+                      void loadPortal();
+                    }}
+                  />
                 </div>
               )}
 
@@ -1925,6 +1988,19 @@ export const Storefront: React.FC<StorefrontProps> = ({
                             )}
                           </div>
                         )}
+
+                        {/* Post-payment Direct Contact with Seller & File Upload (WhatsApp / Email / ERP Inbox) */}
+                        {o.paymentStatus === 'confirmed' && (
+                          <PostPaymentSellerContact
+                            company={company}
+                            order={o}
+                            customer={portalCustomer}
+                            user={user}
+                            onSent={() => {
+                              void loadPortal();
+                            }}
+                          />
+                        )}
                       </div>
                     );
                   })}
@@ -2033,7 +2109,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
                   <input placeholder="UF" value={profileForm.state} onChange={(e) => setProfileForm({ ...profileForm, state: e.target.value })} className="rounded-[4px] border border-zinc-300 px-3 py-2 text-sm" />
                 </div>
                 <div className="flex items-center justify-between pt-2">
-                  <PWAInstallButton />
+                  <PWAInstallButton company={company} />
                   <button type="submit" className="rounded-[4px] bg-[#2B323C] hover:bg-[#E74C3C] px-4 py-2 text-xs font-bold uppercase tracking-wide text-white transition-colors cursor-pointer">
                     Salvar Dados
                   </button>
@@ -2285,7 +2361,8 @@ export const Storefront: React.FC<StorefrontProps> = ({
               <span className="text-zinc-300 font-bold">{brandRest}</span>
             </p>
             <p className="text-zinc-400 leading-relaxed">
-              Laboratório fotográfico, restauração de imagens, ímãs personalizados, broches e impressão corporativa sob medida.
+              {websiteConfig.footerTagline ||
+                'Laboratório fotográfico, restauração de imagens, ímãs personalizados, broches e impressão corporativa sob medida.'}
             </p>
             <p className="text-zinc-400 font-mono-num">
               {company?.cnpj ? `CNPJ ${company.cnpj}` : ''}

@@ -30,6 +30,7 @@ export interface Company {
   socialLinksJson: string;
   logoUrl: string;
   appIconUrl?: string;
+  websiteConfigJson?: string;
   bankInfoJson: string;
   pixKey: string;
   pixConfigJson?: string;
@@ -358,4 +359,66 @@ export interface CartItem {
   selectedVariation?: string;
   customText?: string;
   customFileName?: string;
+}
+
+export interface HeroSlideCtaConfig {
+  label: string;
+  actionType: 'catalog' | 'category' | 'kits' | 'account' | 'whatsapp';
+  actionValue?: string;
+}
+
+export interface HeroSlideConfig {
+  id: string;
+  imageUrl: string;
+  eyebrow: string;
+  headline: string;
+  subheadline: string;
+  description: string;
+  primaryCta?: HeroSlideCtaConfig;
+  secondaryCta?: HeroSlideCtaConfig;
+  theme: 'light-editorial' | 'dark-studio';
+  active?: boolean;
+}
+
+export interface WebsiteConfig {
+  announcementText?: string;
+  showcaseTitle?: string;
+  showcaseSubtitle?: string;
+  kitsBannerTitle?: string;
+  kitsBannerSubtitle?: string;
+  footerTagline?: string;
+  heroAutoplaySeconds?: number;
+  heroAnimationStyle?: 'kenburns' | 'fade' | 'none';
+  showHeroSlider?: boolean;
+  showBenefitsBar?: boolean;
+  heroSlides?: HeroSlideConfig[];
+}
+
+export interface InboxAttachment {
+  name: string;
+  type: string;
+  size: number;
+  dataUrl: string;
+}
+
+export interface InboxMessage {
+  id: number;
+  tenantId: number;
+  folder: 'inbox' | 'sent' | 'drafts' | 'archived' | 'trash';
+  direction: 'inbound' | 'outbound';
+  channel: 'portal' | 'whatsapp' | 'email' | 'internal';
+  fromName: string;
+  fromContact: string;
+  toContact: string;
+  subject: string;
+  body: string;
+  orderId?: number | null;
+  orderNumber: string;
+  attachmentsJson: string;
+  isRead: boolean;
+  isStarred: boolean;
+  labelsJson: string;
+  parentMessageId?: number | null;
+  createdAt: string;
+  updatedAt: string;
 }

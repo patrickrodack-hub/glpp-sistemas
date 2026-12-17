@@ -10,7 +10,9 @@ import {
   FileText,
   Globe,
   LayoutDashboard,
+  LayoutTemplate,
   LogOut,
+  Mail,
   Menu,
   Moon,
   Package,
@@ -53,6 +55,9 @@ import {
   SuperAdminSaasModule,
 } from './FinanceReportsAndAdminModules.tsx';
 import { PWAInstallButton } from '../PWAInstall.tsx';
+import { OutlookInboxModule } from './OutlookInboxModule.tsx';
+import { WebsiteBuilderModule } from './WebsiteBuilderModule.tsx';
+import { apiFetch } from '../../lib/api.ts';
 
 interface ErpShellProps {
   company: Company | null;
@@ -76,6 +81,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', group: 'Principal', icon: LayoutDashboard, roles: ['super_admin', 'admin', 'financeiro', 'comercial', 'estoque', 'producao'] },
+  { id: 'messages', label: 'Caixa de Mensagens', group: 'Comercial', icon: Mail, roles: ['super_admin', 'admin', 'comercial', 'producao'] },
   { id: 'orders', label: 'Pedidos de Venda', group: 'Comercial', icon: ShoppingBag, roles: ['super_admin', 'admin', 'comercial', 'financeiro', 'producao', 'estoque'] },
   { id: 'quotes', label: 'Orçamentos', group: 'Comercial', icon: FileText, roles: ['super_admin', 'admin', 'comercial'] },
   { id: 'customers', label: 'Clientes', group: 'Comercial', icon: Users, roles: ['super_admin', 'admin', 'comercial', 'financeiro'] },
@@ -88,6 +94,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'finance', label: 'Financeiro & Caixa', group: 'Gestão Financeira', icon: Wallet, roles: ['super_admin', 'admin', 'financeiro'] },
   { id: 'budgets', label: 'Orçamento & Metas', group: 'Gestão Financeira', icon: Target, roles: ['super_admin', 'admin', 'financeiro'] },
   { id: 'reports', label: 'Relatórios & Notas', group: 'Gestão Financeira', icon: FileBarChart2, roles: ['super_admin', 'admin', 'financeiro', 'comercial', 'estoque', 'producao'] },
+  { id: 'website', label: 'Web Site & Banners', group: 'Administração', icon: LayoutTemplate, roles: ['super_admin', 'admin'] },
   { id: 'company', label: 'Empresa & PIX', group: 'Administração', icon: Building2, roles: ['super_admin', 'admin'] },
   { id: 'security', label: 'Usuários & Auditoria', group: 'Administração', icon: Shield, roles: ['super_admin', 'admin'] },
   { id: 'superadmin', label: 'SaaS Multiempresa', group: 'Superadmin', icon: Globe, roles: ['super_admin'] },
@@ -108,6 +115,23 @@ export const ErpShell: React.FC<ErpShellProps> = ({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [menuSearch, setMenuSearch] = useState('');
+  const [unreadMessagesCount, setUnreadMessagesCount] = useState(0);
+
+  React.useEffect(() => {
+    let active = true;
+    apiFetch<{ counts?: { inboxUnread?: number } }>('/messages')
+      .then((res) => {
+        if (active && typeof res?.counts?.inboxUnread === 'number') {
+          setUnreadMessagesCount(res.counts.inboxUnread);
+        }
+      })
+      .catch(() => {
+        // User may not have messages module permission
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeTenantId]);
 
   const { prefs, isDark, toggleMode, setCustomizerOpen } = useTheme();
   const brandColor = prefs.accent || company?.primaryColor || '#7C3AED';
@@ -151,6 +175,13 @@ export const ErpShell: React.FC<ErpShellProps> = ({
     switch (effectiveTab) {
       case 'dashboard':
         return <ErpDashboard company={company} tenantId={activeTenantId} onNavigate={setActiveTab} />;
+      case 'messages':
+        return (
+          <OutlookInboxModule
+            company={company}
+            onUnreadCountChange={setUnreadMessagesCount}
+          />
+        );
       case 'products':
         return (
           <ProductsAndKitsModule
@@ -182,6 +213,13 @@ export const ErpShell: React.FC<ErpShellProps> = ({
         return <BudgetPlanningModule company={company} tenantId={activeTenantId} />;
       case 'reports':
         return <ReportsModule company={company} tenantId={activeTenantId} />;
+      case 'website':
+        return (
+          <WebsiteBuilderModule
+            company={company}
+            onRefreshBootstrap={onRefreshBootstrap}
+          />
+        );
       case 'company':
         return (
           <CompanySettingsModule
@@ -392,13 +430,20 @@ export const ErpShell: React.FC<ErpShellProps> = ({
                           </span>
                           {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
                         </span>
-                        {!sidebarCollapsed && active && (
+                        {!sidebarCollapsed && item.id === 'messages' && unreadMessagesCount > 0 ? (
+                          <span
+                            className="ml-1 rounded-full px-1.5 py-0.5 text-[10px] font-bold text-white shrink-0"
+                            style={{ backgroundColor: brandColor }}
+                          >
+                            {unreadMessagesCount}
+                          </span>
+                        ) : !sidebarCollapsed && active ? (
                           <ChevronRight
                             className={`w-3.5 h-3.5 shrink-0 ${
                               isLightAdaptiveSidebar ? 'text-slate-500' : 'text-white/70'
                             }`}
                           />
-                        )}
+                        ) : null}
                       </button>
                     );
                   })}
@@ -549,7 +594,7 @@ export const ErpShell: React.FC<ErpShellProps> = ({
               <span className="hidden sm:inline">Personalizar</span>
             </button>
 
-            <PWAInstallButton compact />
+            <PWAInstallButton company={company} compact />
             <button
               type="button"
               onClick={onGoToStorefront}

@@ -29,6 +29,7 @@ export const companies = pgTable('companies', {
   socialLinksJson: text('social_links_json').notNull().default('{}'),
   logoUrl: text('logo_url').notNull().default(''),
   appIconUrl: text('app_icon_url').notNull().default(''),
+  websiteConfigJson: text('website_config_json').notNull().default('{}'),
   bankInfoJson: text('bank_info_json').notNull().default('{}'),
   pixKey: text('pix_key').notNull().default(''),
   pixConfigJson: text('pix_config_json').notNull().default('{}'),
@@ -494,3 +495,28 @@ export const orderItemsRelations = relations(orderItems, ({ one }) => ({
     references: [products.id],
   }),
 }));
+
+// 21. Caixa de Mensagens (Estilo Outlook — Pós-venda, Personalização, WhatsApp & E-mail)
+export const inboxMessages = pgTable('inbox_messages', {
+  id: serial('id').primaryKey(),
+  tenantId: integer('tenant_id')
+    .references(() => companies.id)
+    .notNull(),
+  folder: text('folder').notNull().default('inbox'), // inbox | sent | drafts | archived | trash
+  direction: text('direction').notNull().default('inbound'), // inbound | outbound
+  channel: text('channel').notNull().default('portal'), // portal | whatsapp | email
+  fromName: text('from_name').notNull().default(''),
+  fromContact: text('from_contact').notNull().default(''),
+  toContact: text('to_contact').notNull().default(''),
+  subject: text('subject').notNull().default(''),
+  body: text('body').notNull().default(''),
+  orderId: integer('order_id').references(() => orders.id),
+  orderNumber: text('order_number').notNull().default(''),
+  attachmentsJson: text('attachments_json').notNull().default('[]'),
+  isRead: boolean('is_read').notNull().default(false),
+  isStarred: boolean('is_starred').notNull().default(false),
+  labelsJson: text('labels_json').notNull().default('[]'),
+  parentMessageId: integer('parent_message_id'),
+  createdAt: timestamp('created_at').defaultNow(),
+  updatedAt: timestamp('updated_at').defaultNow(),
+});

@@ -1,29 +1,33 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Globe, Image as ImageIcon, MonitorSmartphone, Trash2, Upload } from 'lucide-react';
+
+export type BrandImageVariant = 'logo' | 'icon' | 'product' | 'banner';
 
 interface BrandImagePickerProps {
   label: string;
   helperText: string;
   value: string;
   onChange: (nextVal: string) => void;
-  variant: 'logo' | 'icon';
+  variant: BrandImageVariant;
   companyName?: string;
 }
 
 /**
- * Safely rasterizes any uploaded image file onto an offscreen canvas to PNG:
- * - variant === 'icon': square 512x512 PNG (ideal for browser favicon, Desktop, Android & iOS PWA)
- * - variant === 'logo': max 600x240 PNG preserving aspect ratio & transparency
+ * Safely rasterizes any uploaded image file onto an offscreen canvas:
+ * - 'icon': square 512x512 PNG (favicon, Desktop, Android & iOS PWA)
+ * - 'logo': max 600x240 PNG/WebP preserving transparency
+ * - 'product': max 900x900 WebP/PNG optimized for catalog cards & product detail
+ * - 'banner': max 1400x650 WebP/JPEG optimized for full-width animated hero sliders
  */
 async function processImageFileToDataUri(
   file: File,
-  variant: 'logo' | 'icon',
+  variant: BrandImageVariant,
 ): Promise<string> {
   if (!file.type.startsWith('image/')) {
     throw new Error('Selecione um arquivo de imagem válido (PNG, JPG, WEBP ou GIF).');
   }
-  if (file.size > 8 * 1024 * 1024) {
-    throw new Error('A imagem escolhida é muito grande (máximo 8 MB).');
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('A imagem escolhida é muito grande (máximo 10 MB).');
   }
 
   const objectUrl = URL.createObjectURL(file);
@@ -47,13 +51,27 @@ async function processImageFileToDataUri(
       const scale = Math.min(size / img.width, size / img.height);
       const drawW = img.width * scale;
       const drawH = img.height * scale;
-      const dx = (size - drawW) / 2;
-      const dy = (size - drawH) / 2;
-      ctx.drawImage(img, dx, dy, drawW, drawH);
+      ctx.drawImage(img, (size - drawW) / 2, (size - drawH) / 2, drawW, drawH);
       return canvas.toDataURL('image/png');
-    } else {
-      const maxW = 600;
-      const maxH = 240;
+    }
+
+    if (variant === 'product') {
+      const maxDim = 900;
+      const scale = Math.min(1, maxDim / img.width, maxDim / img.height);
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      canvas.width = w;
+      canvas.height = h;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      const webp = canvas.toDataURL('image/webp', 0.86);
+      if (webp.startsWith('data:image/webp') && webp.length < 1_800_000) return webp;
+      return canvas.toDataURL('image/jpeg', 0.85);
+    }
+
+    if (variant === 'banner') {
+      const maxW = 1400;
+      const maxH = 680;
       const scale = Math.min(1, maxW / img.width, maxH / img.height);
       const w = Math.max(1, Math.round(img.width * scale));
       const h = Math.max(1, Math.round(img.height * scale));
@@ -61,13 +79,26 @@ async function processImageFileToDataUri(
       canvas.height = h;
       ctx.clearRect(0, 0, w, h);
       ctx.drawImage(img, 0, 0, w, h);
-      const png = canvas.toDataURL('image/png');
-      // If PNG is unusually heavy (> 550KB), compress gently as WebP
-      if (png.length > 550_000) {
-        return canvas.toDataURL('image/webp', 0.88);
-      }
-      return png;
+      const webp = canvas.toDataURL('image/webp', 0.84);
+      if (webp.startsWith('data:image/webp') && webp.length < 2_000_000) return webp;
+      return canvas.toDataURL('image/jpeg', 0.82);
     }
+
+    // Default: 'logo'
+    const maxW = 600;
+    const maxH = 240;
+    const scale = Math.min(1, maxW / img.width, maxH / img.height);
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    canvas.width = w;
+    canvas.height = h;
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    const png = canvas.toDataURL('image/png');
+    if (png.length > 550_000) {
+      return canvas.toDataURL('image/webp', 0.88);
+    }
+    return png;
   } finally {
     URL.revokeObjectURL(objectUrl);
   }
@@ -89,6 +120,14 @@ export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
   const [processing, setProcessing] = useState(false);
   const [error, setError] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!value) {
+      setUrlDraft('');
+    } else if (!value.startsWith('data:image/')) {
+      setUrlDraft(value);
+    }
+  }, [value]);
 
   const handleFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -115,19 +154,40 @@ export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
       onChange('');
       return;
     }
-    if (!/^https?:\/\//i.test(trimmed)) {
+    const isLocalAsset =
+      (variant === 'product' || variant === 'banner') &&
+      (trimmed.startsWith('/assets/') || trimmed.startsWith('/src/assets/'));
+    if (!isLocalAsset && !/^https?:\/\//i.test(trimmed)) {
       setError('A URL da web deve começar com https:// ou http://');
       return;
     }
     onChange(trimmed);
   };
 
+  const uploadHint =
+    variant === 'icon'
+      ? 'PNG, JPG ou WEBP · Ajustado automaticamente para 512×512 (Navegador, PC, Android e iOS)'
+      : variant === 'product'
+        ? 'PNG, JPG ou WEBP · Otimizado automaticamente até 900×900 para o catálogo e loja virtual'
+        : variant === 'banner'
+          ? 'PNG, JPG ou WEBP · Otimizado em widescreen (até 1400×680) para o carrossel animado'
+          : 'PNG transparente, JPG ou WEBP · Otimizado automaticamente para loja, ERP e PDFs';
+
+  const urlPlaceholder =
+    variant === 'icon'
+      ? 'https://seusite.com.br/icone-512x512.png'
+      : variant === 'product'
+        ? 'https://seusite.com.br/foto-produto.jpg'
+        : variant === 'banner'
+          ? 'https://seusite.com.br/banner-principal.jpg'
+          : 'https://seusite.com.br/logo-empresa.png';
+
   return (
-    <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-3">
+    <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-3 dark:border-slate-700 dark:bg-slate-800/40">
       <div className="flex items-start justify-between gap-2">
         <div>
-          <label className="block text-xs font-bold text-zinc-900">{label}</label>
-          <p className="text-[11px] text-zinc-500 mt-0.5">{helperText}</p>
+          <label className="block text-xs font-bold text-zinc-900 dark:text-white">{label}</label>
+          <p className="text-[11px] text-zinc-500 dark:text-slate-400 mt-0.5">{helperText}</p>
         </div>
         {value && (
           <button
@@ -137,7 +197,7 @@ export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
               setUrlDraft('');
               setError('');
             }}
-            className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0"
+            className="inline-flex items-center gap-1 rounded-lg border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-rose-600 hover:bg-rose-50 cursor-pointer shrink-0 dark:border-slate-700 dark:bg-slate-800"
           >
             <Trash2 className="w-3 h-3" />
             Remover
@@ -146,7 +206,7 @@ export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
       </div>
 
       {/* Mode Switch: Computer Upload vs Web URL */}
-      <div className="inline-flex p-0.5 rounded-lg bg-zinc-200/70 border border-zinc-200">
+      <div className="inline-flex p-0.5 rounded-lg bg-zinc-200/70 border border-zinc-200 dark:bg-slate-900/60 dark:border-slate-700">
         <button
           type="button"
           onClick={() => {
@@ -155,8 +215,8 @@ export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
           }}
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
             sourceTab === 'upload'
-              ? 'bg-white text-zinc-900 shadow-xs'
-              : 'text-zinc-600 hover:text-zinc-900'
+              ? 'bg-white text-zinc-900 shadow-xs dark:bg-slate-700 dark:text-white'
+              : 'text-zinc-600 hover:text-zinc-900 dark:text-slate-400 dark:hover:text-white'
           }`}
         >
           <Upload className="w-3 h-3" />
@@ -171,8 +231,8 @@ export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
           }}
           className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
             sourceTab === 'url'
-              ? 'bg-white text-zinc-900 shadow-xs'
-              : 'text-zinc-600 hover:text-zinc-900'
+              ? 'bg-white text-zinc-900 shadow-xs dark:bg-slate-700 dark:text-white'
+              : 'text-zinc-600 hover:text-zinc-900 dark:text-slate-400 dark:hover:text-white'
           }`}
         >
           <Globe className="w-3 h-3" />
@@ -194,22 +254,18 @@ export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
             type="button"
             disabled={processing}
             onClick={() => fileInputRef.current?.click()}
-            className="w-full rounded-xl border-2 border-dashed border-zinc-300 bg-white/85 hover:border-zinc-500 hover:bg-white px-4 py-3.5 text-center transition-colors cursor-pointer disabled:opacity-60"
+            className="w-full rounded-xl border-2 border-dashed border-zinc-300 bg-white/85 hover:border-zinc-500 hover:bg-white px-4 py-3 text-center transition-colors cursor-pointer disabled:opacity-60 dark:border-slate-600 dark:bg-slate-900/50 dark:hover:border-slate-400"
           >
             <div className="flex flex-col items-center gap-1">
-              <Upload className="w-4 h-4 text-zinc-500" />
-              <span className="text-xs font-semibold text-zinc-800">
+              <Upload className="w-4 h-4 text-zinc-500 dark:text-slate-400" />
+              <span className="text-xs font-semibold text-zinc-800 dark:text-slate-100">
                 {processing
                   ? 'Otimizando imagem...'
                   : value && isDataUri
                     ? 'Clique para substituir a imagem enviada'
                     : 'Clique para escolher uma imagem do computador'}
               </span>
-              <span className="text-[10px] text-zinc-500">
-                {variant === 'icon'
-                  ? 'PNG, JPG ou WEBP · Ajustado automaticamente para 512×512 (Navegador, PC, Android e iOS)'
-                  : 'PNG transparente, JPG ou WEBP · Otimizado automaticamente para loja, ERP e PDFs'}
-              </span>
+              <span className="text-[10px] text-zinc-500 dark:text-slate-400">{uploadHint}</span>
             </div>
           </button>
         </div>
@@ -219,56 +275,89 @@ export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
             type="url"
             value={urlDraft}
             onChange={(e) => handleUrlChange(e.target.value)}
-            placeholder={
-              variant === 'icon'
-                ? 'https://seusite.com.br/icone-512x512.png'
-                : 'https://seusite.com.br/logo-empresa.png'
-            }
-            className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs"
+            placeholder={urlPlaceholder}
+            className="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-white"
           />
-          <p className="text-[10px] text-zinc-500">
+          <p className="text-[10px] text-zinc-500 dark:text-slate-400">
             Cole o endereço direto da imagem (https://...).
           </p>
         </div>
       )}
 
-      {error && (
-        <p className="text-[11px] font-medium text-rose-600">{error}</p>
-      )}
+      {error && <p className="text-[11px] font-medium text-rose-600">{error}</p>}
 
       {/* Live Preview Area */}
-      <div className="rounded-lg border border-zinc-200 bg-white p-3">
-        {variant === 'logo' ? (
-          <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-3 min-w-0">
-              <div className="h-12 min-w-[48px] max-w-[160px] rounded-lg border border-zinc-200 bg-zinc-50 px-2 flex items-center justify-center overflow-hidden shrink-0">
-                {value ? (
-                  <img
-                    src={value}
-                    alt={`Logo ${companyName}`}
-                    className="max-h-10 max-w-full object-contain"
-                  />
-                ) : (
-                  <ImageIcon className="w-5 h-5 text-zinc-300" />
-                )}
-              </div>
-              <div className="min-w-0">
-                <p className="text-xs font-semibold text-zinc-800 truncate">
-                  {value ? 'Pré-visualização do Logotipo' : 'Nenhum logotipo configurado'}
-                </p>
-                <p className="text-[10px] text-zinc-500">
-                  {value
-                    ? isDataUri
-                      ? 'Arquivo carregado do computador (salvo no banco deste ID)'
-                      : 'Carregado via URL externa'
-                    : 'Será exibido no cabeçalho da loja, menu lateral, login e PDFs'}
-                </p>
-              </div>
+      <div className="rounded-lg border border-zinc-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900/60">
+        {variant === 'banner' ? (
+          <div className="space-y-2">
+            <div className="relative h-28 w-full overflow-hidden rounded-lg border border-zinc-200 bg-zinc-100 flex items-center justify-center dark:border-slate-700 dark:bg-slate-800">
+              {value ? (
+                <img src={value} alt="Pré-visualização do Banner" className="h-full w-full object-cover" />
+              ) : (
+                <div className="flex flex-col items-center gap-1 text-zinc-400">
+                  <ImageIcon className="w-6 h-6" />
+                  <span className="text-[11px]">Nenhuma imagem de banner selecionada</span>
+                </div>
+              )}
+            </div>
+            <p className="text-[10px] text-zinc-500 dark:text-slate-400">
+              {value
+                ? isDataUri
+                  ? 'Banner carregado do computador (salvo no banco deste ID)'
+                  : 'Banner carregado via URL externa'
+                : 'Recomendado: foto horizontal de alta qualidade (ex.: 1400×600)'}
+            </p>
+          </div>
+        ) : variant === 'product' ? (
+          <div className="flex items-center gap-3">
+            <div className="h-16 w-16 rounded-lg border border-zinc-200 bg-zinc-50 flex items-center justify-center overflow-hidden shrink-0 dark:border-slate-700 dark:bg-slate-800">
+              {value ? (
+                <img src={value} alt="Prévia do Produto" className="h-full w-full object-cover" />
+              ) : (
+                <ImageIcon className="w-6 h-6 text-zinc-300" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-zinc-800 dark:text-slate-100 truncate">
+                {value ? 'Foto do Produto pronta' : 'Nenhuma foto selecionada'}
+              </p>
+              <p className="text-[10px] text-zinc-500 dark:text-slate-400">
+                {value
+                  ? isDataUri
+                    ? 'Imagem carregada do computador (salva no catálogo deste ID)'
+                    : 'Imagem carregada pela web (URL)'
+                  : 'Exibida nos cards da loja virtual, vitrine e orçamento PDF'}
+              </p>
+            </div>
+          </div>
+        ) : variant === 'logo' ? (
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-12 min-w-[48px] max-w-[160px] rounded-lg border border-zinc-200 bg-zinc-50 px-2 flex items-center justify-center overflow-hidden shrink-0">
+              {value ? (
+                <img
+                  src={value}
+                  alt={`Logo ${companyName}`}
+                  className="max-h-10 max-w-full object-contain"
+                />
+              ) : (
+                <ImageIcon className="w-5 h-5 text-zinc-300" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-zinc-800 dark:text-slate-100 truncate">
+                {value ? 'Pré-visualização do Logotipo' : 'Nenhum logotipo configurado'}
+              </p>
+              <p className="text-[10px] text-zinc-500 dark:text-slate-400">
+                {value
+                  ? isDataUri
+                    ? 'Arquivo carregado do computador (salvo no banco deste ID)'
+                    : 'Carregado via URL externa'
+                  : 'Será exibido no cabeçalho da loja, menu lateral, login e PDFs'}
+              </p>
             </div>
           </div>
         ) : (
           <div className="flex flex-wrap items-center justify-between gap-3">
-            {/* Browser Tab Favicon Preview */}
             <div className="flex items-center gap-2.5">
               <div className="inline-flex items-center gap-1.5 rounded-t-lg border border-zinc-200 bg-zinc-100 px-2.5 py-1.5 text-[11px] text-zinc-700 max-w-[175px]">
                 {value ? (
@@ -284,24 +373,19 @@ export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
               </div>
             </div>
 
-            {/* Desktop / Android / iOS App Icon Preview */}
             <div className="flex items-center gap-2.5">
               <div className="w-11 h-11 rounded-[12px] border border-zinc-200 bg-zinc-50 shadow-xs flex items-center justify-center overflow-hidden shrink-0">
                 {value ? (
-                  <img
-                    src={value}
-                    alt="Ícone do App"
-                    className="w-full h-full object-cover"
-                  />
+                  <img src={value} alt="Ícone do App" className="w-full h-full object-cover" />
                 ) : (
                   <MonitorSmartphone className="w-5 h-5 text-zinc-300" />
                 )}
               </div>
               <div>
-                <p className="text-[11px] font-semibold text-zinc-800">
+                <p className="text-[11px] font-semibold text-zinc-800 dark:text-slate-100">
                   Ícone PC · Android · iOS
                 </p>
-                <p className="text-[10px] text-zinc-500">
+                <p className="text-[10px] text-zinc-500 dark:text-slate-400">
                   {value ? 'Favicon e App PWA ativos' : 'Padrão do sistema'}
                 </p>
               </div>

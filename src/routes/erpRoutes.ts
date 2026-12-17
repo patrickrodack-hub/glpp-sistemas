@@ -9,6 +9,7 @@ import {
   companies,
   customers,
   financialTransactions,
+  inboxMessages,
   kitItems,
   orderItems,
   orders,
@@ -104,8 +105,11 @@ function mapProductionStageToOrderStatus(stage: string): string {
   }
 }
 
-const MAX_DATA_URI_LENGTH = 900_000; // ~650KB decoded raster image
+const MAX_DATA_URI_LENGTH = 2_400_000; // ~1.7MB decoded raster image (logos, products, banners)
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_ATTACHMENT_DATA_LENGTH = 3_800_000; // ~2.8MB decoded file attachment
+const SAFE_ATTACHMENT_RE =
+  /^data:(image\/(png|jpeg|jpg|webp|gif)|application\/pdf|application\/zip|application\/x-zip-compressed|text\/plain);base64,[A-Za-z0-9+/=]+$/i;
 
 function isPrivateOrLoopbackHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
@@ -121,9 +125,15 @@ function isPrivateOrLoopbackHost(hostname: string): boolean {
   );
 }
 
-function sanitizeBrandImageUrl(raw: unknown): string {
+function sanitizeBrandImageUrl(raw: unknown, allowLocalAsset = false): string {
   const val = String(raw ?? '').trim();
   if (!val) return '';
+  if (allowLocalAsset && (val.startsWith('/assets/') || val.startsWith('/src/assets/'))) {
+    if (val.includes('..') || val.includes('\\')) {
+      throw new Error('Caminho de imagem local inválido.');
+    }
+    return val;
+  }
   if (val.startsWith('data:')) {
     if (val.length > MAX_DATA_URI_LENGTH) {
       throw new Error('A imagem enviada excede o limite de tamanho permitido. Escolha uma imagem menor.');
@@ -145,6 +155,39 @@ function sanitizeBrandImageUrl(raw: unknown): string {
   } catch (err: any) {
     throw new Error(err?.message || 'URL de imagem inválida. Informe uma URL https:// válida ou carregue do computador.');
   }
+}
+
+interface SanitizedAttachment {
+  name: string;
+  type: string;
+  size: number;
+  dataUrl: string;
+}
+
+function sanitizeAttachments(raw: unknown): SanitizedAttachment[] {
+  if (!Array.isArray(raw)) return [];
+  if (raw.length > 5) {
+    throw new Error('Máximo de 5 arquivos por envio.');
+  }
+  const result: SanitizedAttachment[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const obj = item as Record<string, unknown>;
+    const name = String(obj.name ?? 'arquivo').trim().slice(0, 140) || 'arquivo';
+    const dataUrl = String(obj.dataUrl ?? '').trim();
+    if (!dataUrl) continue;
+    if (dataUrl.length > MAX_ATTACHMENT_DATA_LENGTH) {
+      throw new Error(`O arquivo "${name}" excede o limite de 2,5 MB.`);
+    }
+    if (!SAFE_ATTACHMENT_RE.test(dataUrl)) {
+      throw new Error(`Tipo de arquivo não permitido em "${name}". Envie PNG, JPG, WEBP, GIF, PDF, ZIP ou TXT.`);
+    }
+    const mimeMatch = dataUrl.match(/^data:([^;]+);base64,/i);
+    const type = mimeMatch ? mimeMatch[1].toLowerCase() : String(obj.type ?? 'application/octet-stream');
+    const size = Number(obj.size ?? Math.floor((dataUrl.length * 3) / 4));
+    result.push({ name, type, size, dataUrl });
+  }
+  return result;
 }
 
 // ============================================================
@@ -1440,6 +1483,14 @@ erpRouter.post(
           ? Number((((effectivePrice - computedCost - effectivePrice * (taxPercent / 100)) / effectivePrice) * 100).toFixed(2))
           : 0;
 
+      let validatedProductImage = '';
+      try {
+        validatedProductImage = sanitizeBrandImageUrl(b.imageUrl, true);
+      } catch (imgErr: any) {
+        res.status(400).json({ error: imgErr.message || 'Imagem do produto inválida.' });
+        return;
+      }
+
       const [created] = await db
         .insert(products)
         .values({
@@ -1452,8 +1503,8 @@ erpRouter.post(
           subcategory: String(b.subcategory ?? ''),
           brand: String(b.brand ?? ''),
           productType: String(b.productType ?? 'physical'),
-          imageUrl: String(b.imageUrl ?? ''),
-          galleryJson: JSON.stringify(Array.isArray(b.gallery) ? b.gallery : b.imageUrl ? [b.imageUrl] : []),
+          imageUrl: validatedProductImage,
+          galleryJson: JSON.stringify(Array.isArray(b.gallery) ? b.gallery : validatedProductImage ? [validatedProductImage] : []),
           unit: String(b.unit ?? 'un'),
           rawMaterialCost,
           productionCost,
@@ -1534,6 +1585,14 @@ erpRouter.put(
           ? Number((((effectivePrice - computedCost - effectivePrice * (taxPercent / 100)) / effectivePrice) * 100).toFixed(2))
           : 0;
 
+      let validatedProductImage = '';
+      try {
+        validatedProductImage = sanitizeBrandImageUrl(b.imageUrl, true);
+      } catch (imgErr: any) {
+        res.status(400).json({ error: imgErr.message || 'Imagem do produto inválida.' });
+        return;
+      }
+
       const [updated] = await db
         .update(products)
         .set({
@@ -1544,7 +1603,8 @@ erpRouter.put(
           subcategory: String(b.subcategory ?? ''),
           brand: String(b.brand ?? ''),
           productType: String(b.productType ?? 'physical'),
-          imageUrl: String(b.imageUrl ?? ''),
+          imageUrl: validatedProductImage,
+          galleryJson: JSON.stringify(validatedProductImage ? [validatedProductImage] : []),
           unit: String(b.unit ?? 'un'),
           rawMaterialCost,
           productionCost,
@@ -3536,6 +3596,495 @@ erpRouter.get(
       res.status(400).json({ error: 'Tipo de relatório não reconhecido.' });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao gerar relatório.');
+    }
+  },
+);
+
+// ============================================================
+// 19. WEBSITE BUILDER & ANIMATED HERO SLIDER CONFIGURATION
+// ============================================================
+erpRouter.put(
+  '/company/website',
+  requireAuth,
+  requireRole(['admin'], 'website'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const raw = req.body?.websiteConfig ?? req.body ?? {};
+      if (typeof raw !== 'object' || raw === null) {
+        res.status(400).json({ error: 'Configuração de website inválida.' });
+        return;
+      }
+
+      const allowedThemes = new Set(['light-editorial', 'dark-studio']);
+      const allowedAnimations = new Set(['kenburns', 'fade', 'none']);
+      const allowedActions = new Set(['catalog', 'category', 'kits', 'account', 'whatsapp']);
+
+      let sanitizedSlides: any[] | undefined;
+      if (Array.isArray(raw.heroSlides)) {
+        sanitizedSlides = raw.heroSlides.slice(0, 8).map((slide: any, idx: number) => {
+          const safeImage = sanitizeBrandImageUrl(slide?.imageUrl ?? '', true);
+          const primaryType = allowedActions.has(String(slide?.primaryCta?.actionType))
+            ? String(slide.primaryCta.actionType)
+            : 'catalog';
+          const secondaryType = allowedActions.has(String(slide?.secondaryCta?.actionType))
+            ? String(slide.secondaryCta.actionType)
+            : 'catalog';
+          return {
+            id: String(slide?.id || `slide-${idx + 1}`).slice(0, 48),
+            eyebrow: String(slide?.eyebrow ?? '').trim().slice(0, 120),
+            headline: String(slide?.headline ?? '').trim().slice(0, 120),
+            subheadline: String(slide?.subheadline ?? '').trim().slice(0, 120),
+            description: String(slide?.description ?? '').trim().slice(0, 380),
+            imageUrl: safeImage,
+            theme: allowedThemes.has(String(slide?.theme)) ? String(slide.theme) : 'light-editorial',
+            active: slide?.active !== false,
+            primaryCta: {
+              label: String(slide?.primaryCta?.label ?? 'Ver Catálogo').trim().slice(0, 48),
+              actionType: primaryType,
+              actionValue: String(slide?.primaryCta?.actionValue ?? '').trim().slice(0, 120),
+            },
+            ...(slide?.secondaryCta?.label
+              ? {
+                  secondaryCta: {
+                    label: String(slide.secondaryCta.label).trim().slice(0, 48),
+                    actionType: secondaryType,
+                    actionValue: String(slide.secondaryCta.actionValue ?? '').trim().slice(0, 120),
+                  },
+                }
+              : {}),
+          };
+        });
+      }
+
+      const autoplaySeconds = Math.min(20, Math.max(3, Number(raw.heroAutoplaySeconds ?? 6) || 6));
+      const sanitizedConfig = {
+        announcementText: String(raw.announcementText ?? '').trim().slice(0, 220),
+        showcaseTitle: String(raw.showcaseTitle ?? '').trim().slice(0, 120),
+        showcaseSubtitle: String(raw.showcaseSubtitle ?? '').trim().slice(0, 240),
+        kitsBannerTitle: String(raw.kitsBannerTitle ?? '').trim().slice(0, 120),
+        kitsBannerSubtitle: String(raw.kitsBannerSubtitle ?? '').trim().slice(0, 260),
+        footerTagline: String(raw.footerTagline ?? '').trim().slice(0, 260),
+        heroAutoplaySeconds: autoplaySeconds,
+        heroAnimationStyle: allowedAnimations.has(String(raw.heroAnimationStyle))
+          ? String(raw.heroAnimationStyle)
+          : 'kenburns',
+        showHeroSlider: raw.showHeroSlider !== false,
+        showBenefitsBar: raw.showBenefitsBar !== false,
+        ...(sanitizedSlides !== undefined ? { heroSlides: sanitizedSlides } : {}),
+      };
+
+      const [updated] = await db
+        .update(companies)
+        .set({
+          websiteConfigJson: JSON.stringify(sanitizedConfig),
+          updatedAt: new Date(),
+        })
+        .where(eq(companies.id, tenantId))
+        .returning();
+
+      await logAudit(req, 'UPDATE_WEBSITE_CONFIG', 'companies', tenantId, {
+        slidesCount: sanitizedSlides?.length ?? 0,
+        animation: sanitizedConfig.heroAnimationStyle,
+      });
+
+      res.json({ company: updated, websiteConfig: sanitizedConfig });
+    } catch (err: any) {
+      if (err?.message && (err.message.includes('imagem') || err.message.includes('URL'))) {
+        res.status(400).json({ error: err.message });
+        return;
+      }
+      sanitizeError(res, err, 'Erro ao salvar configurações do Web Site.');
+    }
+  },
+);
+
+// ============================================================
+// 20. POST-PAYMENT CUSTOMER CONTACT & PERSONALIZATION FILES
+// ============================================================
+erpRouter.post(
+  '/portal/orders/:id/contact-seller',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const orderId = Number(req.params['id']);
+      if (!Number.isInteger(orderId) || orderId <= 0) {
+        res.status(400).json({ error: 'Pedido inválido.' });
+        return;
+      }
+
+      const [order] = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.id, orderId), eq(orders.tenantId, tenantId)))
+        .limit(1);
+
+      if (!order) {
+        res.status(404).json({ error: 'Pedido não encontrado nesta empresa.' });
+        return;
+      }
+
+      // Enforce ownership for cliente role
+      if (req.dbUser?.role === 'cliente') {
+        const [cust] = await db
+          .select({ id: customers.id })
+          .from(customers)
+          .where(and(eq(customers.userId, req.dbUser.id), eq(customers.tenantId, tenantId)))
+          .limit(1);
+        if (!cust || order.customerId !== cust.id) {
+          res.status(403).json({ error: 'Você não tem permissão para enviar arquivos neste pedido.' });
+          return;
+        }
+      }
+
+      const [company] = await db
+        .select({ email: companies.email, whatsapp: companies.whatsapp, phone: companies.phone, tradeName: companies.tradeName })
+        .from(companies)
+        .where(eq(companies.id, tenantId))
+        .limit(1);
+
+      const messageText = String(req.body?.message ?? '').trim();
+      const channelRaw = String(req.body?.channel ?? 'portal').toLowerCase();
+      const channel = ['whatsapp', 'email', 'portal'].includes(channelRaw) ? channelRaw : 'portal';
+      const contactPhone = String(req.body?.contactPhone ?? req.dbUser?.phone ?? '').trim();
+      const contactEmail = String(req.body?.contactEmail ?? req.dbUser?.email ?? '').trim();
+
+      let attachments: SanitizedAttachment[] = [];
+      try {
+        attachments = sanitizeAttachments(req.body?.attachments);
+      } catch (attErr: any) {
+        res.status(400).json({ error: attErr.message || 'Anexo inválido.' });
+        return;
+      }
+
+      if (!messageText && attachments.length === 0) {
+        res.status(400).json({ error: 'Escreva uma mensagem ou anexe ao menos um arquivo de personalização.' });
+        return;
+      }
+
+      const fromName = order.customerName || req.dbUser?.name || req.dbUser?.username || 'Cliente';
+      const fromContact = contactPhone || contactEmail || req.dbUser?.username || 'Portal do Cliente';
+      const toContact =
+        channel === 'whatsapp'
+          ? company?.whatsapp || company?.phone || 'WhatsApp da Loja'
+          : channel === 'email'
+            ? company?.email || 'E-mail da Loja'
+            : company?.email || company?.whatsapp || 'Atendimento';
+
+      const subject = `Personalização do Pedido #${order.orderNumber}${attachments.length > 0 ? ` (${attachments.length} arquivo${attachments.length > 1 ? 's' : ''})` : ''}`;
+      const body =
+        messageText ||
+        `Cliente enviou ${attachments.length} arquivo(s) para personalização do pedido #${order.orderNumber}.`;
+
+      const [createdMsg] = await db
+        .insert(inboxMessages)
+        .values({
+          tenantId,
+          folder: 'inbox',
+          direction: 'inbound',
+          channel,
+          fromName,
+          fromContact,
+          toContact,
+          subject,
+          body,
+          orderId: order.id,
+          orderNumber: order.orderNumber,
+          attachmentsJson: JSON.stringify(attachments),
+          isRead: false,
+          isStarred: false,
+          labelsJson: JSON.stringify(['Personalização', `Pedido ${order.orderNumber}`]),
+        })
+        .returning();
+
+      // Also attach file names & instructions to the Order so Production sees them
+      const existingFileList = (order.artFileUrl || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const newFileNames = attachments.map((a) => a.name);
+      const mergedFiles = Array.from(new Set([...existingFileList, ...newFileNames])).join(', ');
+      const updatedInstructions = [order.artInstructions, messageText]
+        .filter((s) => Boolean(s && s.trim()))
+        .join('\n---\n');
+
+      const [updatedOrder] = await db
+        .update(orders)
+        .set({
+          artFileUrl: mergedFiles || order.artFileUrl,
+          artInstructions: updatedInstructions,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(orders.id, order.id), eq(orders.tenantId, tenantId)))
+        .returning();
+
+      await logAudit(req, 'CUSTOMER_SENT_PERSONALIZATION', 'inbox_messages', createdMsg.id, {
+        orderNumber: order.orderNumber,
+        channel,
+        attachmentsCount: attachments.length,
+      });
+
+      res.status(201).json({ message: createdMsg, order: updatedOrder });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao enviar mensagem e arquivos para o vendedor.');
+    }
+  },
+);
+
+// ============================================================
+// 21. OUTLOOK-STYLE ADMIN INBOX MODULE (/api/messages)
+// ============================================================
+erpRouter.get(
+  '/messages',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'producao'], 'messages'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const rows = await db
+        .select()
+        .from(inboxMessages)
+        .where(eq(inboxMessages.tenantId, tenantId))
+        .orderBy(desc(inboxMessages.createdAt))
+        .limit(300);
+
+      const counts = {
+        inbox: 0,
+        inboxUnread: 0,
+        starred: 0,
+        sent: 0,
+        drafts: 0,
+        archived: 0,
+        trash: 0,
+      };
+
+      for (const m of rows) {
+        if (m.folder === 'inbox') {
+          counts.inbox += 1;
+          if (!m.isRead) counts.inboxUnread += 1;
+        } else if (m.folder === 'sent') {
+          counts.sent += 1;
+        } else if (m.folder === 'drafts') {
+          counts.drafts += 1;
+        } else if (m.folder === 'archived') {
+          counts.archived += 1;
+        } else if (m.folder === 'trash') {
+          counts.trash += 1;
+        }
+        if (m.isStarred && m.folder !== 'trash') {
+          counts.starred += 1;
+        }
+      }
+
+      res.json({ messages: rows, counts });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao carregar caixa de mensagens.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/messages',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'producao'], 'messages'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const b = req.body ?? {};
+      const folder = b.folder === 'drafts' ? 'drafts' : 'sent';
+      const channelRaw = String(b.channel ?? 'email').toLowerCase();
+      const channel = ['email', 'whatsapp', 'portal', 'internal'].includes(channelRaw) ? channelRaw : 'email';
+      const toContact = String(b.toContact ?? '').trim();
+      const subject = String(b.subject ?? '').trim();
+      const body = String(b.body ?? '').trim();
+
+      if (folder !== 'drafts' && (!toContact || (!subject && !body))) {
+        res.status(400).json({ error: 'Informe o destinatário e o conteúdo da mensagem.' });
+        return;
+      }
+
+      let attachments: SanitizedAttachment[] = [];
+      try {
+        attachments = sanitizeAttachments(b.attachments);
+      } catch (attErr: any) {
+        res.status(400).json({ error: attErr.message || 'Anexo inválido.' });
+        return;
+      }
+
+      const [company] = await db
+        .select({ tradeName: companies.tradeName, email: companies.email })
+        .from(companies)
+        .where(eq(companies.id, tenantId))
+        .limit(1);
+
+      const fromName = req.dbUser?.name || company?.tradeName || 'Atendimento';
+      const fromContact = req.dbUser?.email || company?.email || req.dbUser?.username || 'sistema';
+
+      const [created] = await db
+        .insert(inboxMessages)
+        .values({
+          tenantId,
+          folder,
+          direction: 'outbound',
+          channel,
+          fromName,
+          fromContact,
+          toContact: toContact || '(Sem destinatário)',
+          subject: subject || '(Sem assunto)',
+          body,
+          orderId: b.orderId ? Number(b.orderId) : null,
+          orderNumber: String(b.orderNumber ?? ''),
+          attachmentsJson: JSON.stringify(attachments),
+          isRead: true,
+          isStarred: false,
+          labelsJson: JSON.stringify(Array.isArray(b.labels) ? b.labels.map(String) : []),
+          parentMessageId: b.parentMessageId ? Number(b.parentMessageId) : null,
+        })
+        .returning();
+
+      await logAudit(req, folder === 'drafts' ? 'SAVE_DRAFT' : 'SEND_MESSAGE', 'inbox_messages', created.id, {
+        toContact: created.toContact,
+        channel,
+        attachmentsCount: attachments.length,
+      });
+
+      res.status(201).json({ message: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao enviar ou salvar mensagem.');
+    }
+  },
+);
+
+erpRouter.patch(
+  '/messages/:id',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'producao'], 'messages'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      if (!Number.isInteger(id)) {
+        res.status(400).json({ error: 'ID inválido.' });
+        return;
+      }
+
+      const b = req.body ?? {};
+      const allowedFolders = new Set(['inbox', 'sent', 'drafts', 'archived', 'trash']);
+      const updates: Partial<typeof inboxMessages.$inferInsert> = {
+        updatedAt: new Date(),
+      };
+
+      if (typeof b.isRead === 'boolean') updates.isRead = b.isRead;
+      if (typeof b.isStarred === 'boolean') updates.isStarred = b.isStarred;
+      if (typeof b.folder === 'string' && allowedFolders.has(b.folder)) updates.folder = b.folder;
+      if (Array.isArray(b.labels)) updates.labelsJson = JSON.stringify(b.labels.map(String).slice(0, 8));
+      if (typeof b.subject === 'string') updates.subject = b.subject.trim().slice(0, 200);
+      if (typeof b.body === 'string') updates.body = b.body;
+      if (typeof b.toContact === 'string') updates.toContact = b.toContact.trim().slice(0, 180);
+
+      const [updated] = await db
+        .update(inboxMessages)
+        .set(updates)
+        .where(and(eq(inboxMessages.id, id), eq(inboxMessages.tenantId, tenantId)))
+        .returning();
+
+      if (!updated) {
+        res.status(404).json({ error: 'Mensagem não encontrada.' });
+        return;
+      }
+
+      res.json({ message: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar mensagem.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/messages/bulk',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'producao'], 'messages'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const ids = Array.isArray(req.body?.ids)
+        ? req.body.ids.map((x: unknown) => Number(x)).filter((n: number) => Number.isInteger(n) && n > 0)
+        : [];
+      const action = String(req.body?.action ?? '');
+
+      if (ids.length === 0) {
+        res.status(400).json({ error: 'Selecione ao menos uma mensagem.' });
+        return;
+      }
+
+      const condition = and(inArray(inboxMessages.id, ids), eq(inboxMessages.tenantId, tenantId));
+
+      if (action === 'markRead') {
+        await db.update(inboxMessages).set({ isRead: true, updatedAt: new Date() }).where(condition);
+      } else if (action === 'markUnread') {
+        await db.update(inboxMessages).set({ isRead: false, updatedAt: new Date() }).where(condition);
+      } else if (action === 'archive') {
+        await db.update(inboxMessages).set({ folder: 'archived', updatedAt: new Date() }).where(condition);
+      } else if (action === 'trash') {
+        await db.update(inboxMessages).set({ folder: 'trash', updatedAt: new Date() }).where(condition);
+      } else if (action === 'restore') {
+        await db.update(inboxMessages).set({ folder: 'inbox', updatedAt: new Date() }).where(condition);
+      } else if (action === 'deletePermanent') {
+        await db.delete(inboxMessages).where(condition);
+      } else {
+        res.status(400).json({ error: 'Ação em lote inválida.' });
+        return;
+      }
+
+      res.json({ ok: true, count: ids.length });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao executar ação em lote nas mensagens.');
+    }
+  },
+);
+
+erpRouter.delete(
+  '/messages/:id',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'producao'], 'messages'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      if (!Number.isInteger(id)) {
+        res.status(400).json({ error: 'ID inválido.' });
+        return;
+      }
+
+      const [existing] = await db
+        .select()
+        .from(inboxMessages)
+        .where(and(eq(inboxMessages.id, id), eq(inboxMessages.tenantId, tenantId)))
+        .limit(1);
+
+      if (!existing) {
+        res.status(404).json({ error: 'Mensagem não encontrada.' });
+        return;
+      }
+
+      if (existing.folder === 'trash' || req.query['permanent'] === 'true') {
+        await db
+          .delete(inboxMessages)
+          .where(and(eq(inboxMessages.id, id), eq(inboxMessages.tenantId, tenantId)));
+        res.json({ ok: true, deletedPermanent: true });
+        return;
+      }
+
+      const [moved] = await db
+        .update(inboxMessages)
+        .set({ folder: 'trash', updatedAt: new Date() })
+        .where(and(eq(inboxMessages.id, id), eq(inboxMessages.tenantId, tenantId)))
+        .returning();
+
+      res.json({ ok: true, message: moved });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao remover mensagem.');
     }
   },
 );

@@ -5,7 +5,7 @@ import { isDatabaseConfigured } from './db/resolveDbUrl.ts';
 export function createApiApp() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '12mb' }));
 
   // Mount REST API routes
   app.use('/api', erpRouter);

@@ -1135,6 +1135,7 @@ export const CompanySettingsModule: React.FC<{
 // ============================================================
 const PERMISSION_MODULES: Array<{ id: string; label: string; group: string }> = [
   { id: 'dashboard', label: 'Dashboard Executivo', group: 'Principal' },
+  { id: 'messages', label: 'Caixa de Mensagens', group: 'Comercial' },
   { id: 'orders', label: 'Pedidos de Venda', group: 'Comercial' },
   { id: 'quotes', label: 'Orçamentos', group: 'Comercial' },
   { id: 'customers', label: 'Clientes', group: 'Comercial' },
@@ -1147,6 +1148,7 @@ const PERMISSION_MODULES: Array<{ id: string; label: string; group: string }> = 
   { id: 'finance', label: 'Financeiro & Caixa', group: 'Financeiro' },
   { id: 'budgets', label: 'Orçamento & Metas', group: 'Financeiro' },
   { id: 'reports', label: 'Relatórios PDF/Excel', group: 'Financeiro' },
+  { id: 'website', label: 'Web Site & Banners', group: 'Administração' },
   { id: 'company', label: 'Empresa & Marca', group: 'Administração' },
   { id: 'security', label: 'Usuários & Auditoria', group: 'Administração' },
 ];
@@ -1155,9 +1157,9 @@ const ROLE_DEFAULT_MODULES: Record<string, string[]> = {
   super_admin: PERMISSION_MODULES.map((m) => m.id),
   admin: PERMISSION_MODULES.map((m) => m.id),
   financeiro: ['dashboard', 'orders', 'customers', 'pricing', 'suppliers', 'purchases', 'finance', 'budgets', 'reports'],
-  comercial: ['dashboard', 'orders', 'quotes', 'customers', 'products', 'pricing', 'production', 'reports'],
+  comercial: ['dashboard', 'messages', 'orders', 'quotes', 'customers', 'products', 'pricing', 'production', 'reports'],
   estoque: ['dashboard', 'orders', 'products', 'raw-materials', 'suppliers', 'purchases', 'reports'],
-  producao: ['dashboard', 'orders', 'raw-materials', 'production', 'reports'],
+  producao: ['dashboard', 'messages', 'orders', 'raw-materials', 'production', 'reports'],
   cliente: [],
 };
 

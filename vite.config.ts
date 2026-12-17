@@ -45,8 +45,12 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          skipWaiting: true,
+          clientsClaim: true,
+          cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 8 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          navigateFallbackDenylist: [/^\/api\//, /^\/assets\//, /\/[^/?]+\.[^/]+$/],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -79,20 +83,25 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module',
         },
       }),
-      // Prevent @vite/client from opening a WebSocket when HMR/WS is disabled in middlewareMode
+      // Prevent @vite/client from opening a WebSocket or throwing SendBeforeConnectError when HMR/WS is disabled
       {
         name: 'disable-vite-client-ws',
         apply: 'serve' as const,
         transform(code: string, id: string) {
           if (id.includes('vite/dist/client/client.mjs')) {
-            return code.replace(
-              'transport.connect(createHMRHandler(handleMessage));',
-              '/* HMR WebSocket connection disabled */',
-            );
+            return code
+              .replace(
+                'transport.connect(createHMRHandler(handleMessage));',
+                '/* HMR WebSocket connection disabled */',
+              )
+              .replace(
+                'this.transport.send(payload).catch(',
+                'Promise.resolve().catch(',
+              );
           }
           return null;
         },

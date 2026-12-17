@@ -23,6 +23,7 @@ import type {
   Supplier,
 } from '../../types.ts';
 import { ImageWithFallback } from '../ImageWithFallback.tsx';
+import { BrandImagePicker } from './BrandImagePicker.tsx';
 
 interface ModuleProps {
   company: Company | null;
@@ -313,15 +314,14 @@ export const ProductsAndKitsModule: React.FC<ModuleProps> = ({
                 ))}
               </select>
             </div>
-            <div className="md:col-span-2">
-              <label className="block text-xs font-medium text-zinc-600 mb-1">
-                URL da Imagem Principal (aparece automaticamente na Loja Virtual)
-              </label>
-              <input
+            <div className="md:col-span-3">
+              <BrandImagePicker
+                variant="product"
+                label="Imagem Principal do Produto (Computador ou Web)"
+                helperText="Carregue a foto diretamente do computador ou informe o link da web. Aparece automaticamente na Loja Virtual e nos Orçamentos."
                 value={form.imageUrl}
-                onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-                className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm"
-                placeholder="/src/assets/images/..."
+                onChange={(nextUrl) => setForm({ ...form, imageUrl: nextUrl })}
+                companyName={company?.tradeName || 'Loja'}
               />
             </div>
           </div>
