@@ -2,23 +2,13 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { erpRouter } from './src/routes/erpRoutes.ts';
+import { createApiApp } from './src/createApiApp.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 async function startServer() {
-  const app = express();
-  app.set('trust proxy', 1);
-  app.use(express.json({ limit: '5mb' }));
-
-  // Mount REST API routes
-  app.use('/api', erpRouter);
-
-  // Health probe (no DB probe on startup)
-  app.get('/api/health', (_req, res) => {
-    res.json({ ok: true });
-  });
+  const app = createApiApp();
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
