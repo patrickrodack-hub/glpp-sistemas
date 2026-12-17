@@ -684,10 +684,18 @@ erpRouter.put(
           phone: String(b.phone ?? ''),
           whatsapp: String(b.whatsapp ?? ''),
           email: String(b.email ?? ''),
-          website: String(b.website ?? ''),
+          website: String(b.website ?? '').trim(),
           socialLinksJson:
-            typeof b.socialLinks === 'object'
-              ? JSON.stringify(b.socialLinks)
+            b.socialLinks && typeof b.socialLinks === 'object'
+              ? JSON.stringify({
+                  instagram: String(b.socialLinks.instagram ?? '').trim().replace(/^(javascript|data|vbscript):/i, ''),
+                  facebook: String(b.socialLinks.facebook ?? '').trim().replace(/^(javascript|data|vbscript):/i, ''),
+                  tiktok: String(b.socialLinks.tiktok ?? '').trim().replace(/^(javascript|data|vbscript):/i, ''),
+                  youtube: String(b.socialLinks.youtube ?? '').trim().replace(/^(javascript|data|vbscript):/i, ''),
+                  linkedin: String(b.socialLinks.linkedin ?? '').trim().replace(/^(javascript|data|vbscript):/i, ''),
+                  twitter: String(b.socialLinks.twitter ?? '').trim().replace(/^(javascript|data|vbscript):/i, ''),
+                  pinterest: String(b.socialLinks.pinterest ?? '').trim().replace(/^(javascript|data|vbscript):/i, ''),
+                })
               : String(b.socialLinksJson ?? '{}'),
           logoUrl: validatedLogoUrl,
           appIconUrl: validatedAppIconUrl,

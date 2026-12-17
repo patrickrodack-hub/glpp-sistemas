@@ -18,11 +18,13 @@ import {
   QrCode,
   ReceiptText,
   Save,
+  Share2,
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatCurrency, formatDate, parseJsonSafe } from '../../lib/format.ts';
+import { parseSocialLinks } from '../../lib/socialLinks.ts';
 import {
   exportToExcel,
   generateOrderPdf,
@@ -713,6 +715,7 @@ export const CompanySettingsModule: React.FC<{
   useEffect(() => {
     if (company) {
       const bank = parseJsonSafe<any>(company.bankInfoJson, {});
+      const social = parseSocialLinks(company.socialLinksJson);
       const pix = getCompanyPixConfig(company);
       setForm({
         legalName: company.legalName,
@@ -730,6 +733,13 @@ export const CompanySettingsModule: React.FC<{
         website: company.website,
         logoUrl: company.logoUrl || '',
         appIconUrl: company.appIconUrl || '',
+        socialInstagram: social.instagram || '',
+        socialFacebook: social.facebook || '',
+        socialTiktok: social.tiktok || '',
+        socialYoutube: social.youtube || '',
+        socialLinkedin: social.linkedin || '',
+        socialTwitter: social.twitter || '',
+        socialPinterest: social.pinterest || '',
         pixKey: pix.pixKey || company.pixKey || '',
         pixEnabled: pix.enabled,
         pixKeyType: pix.pixKeyType,
@@ -769,6 +779,15 @@ export const CompanySettingsModule: React.FC<{
       headers: { 'x-tenant-id': String(tenantId) },
       body: JSON.stringify({
         ...form,
+        socialLinks: {
+          instagram: String(form.socialInstagram || '').trim(),
+          facebook: String(form.socialFacebook || '').trim(),
+          tiktok: String(form.socialTiktok || '').trim(),
+          youtube: String(form.socialYoutube || '').trim(),
+          linkedin: String(form.socialLinkedin || '').trim(),
+          twitter: String(form.socialTwitter || '').trim(),
+          pinterest: String(form.socialPinterest || '').trim(),
+        },
         pixKey: pixConfig.pixKey,
         pixConfig,
         bankInfo: {
@@ -977,7 +996,88 @@ export const CompanySettingsModule: React.FC<{
           </div>
         </div>
 
-        {/* Bloco 2: Área Dedicada de Configuração do PIX */}
+        {/* Bloco 3: Redes Sociais & Canais do Fale Conosco / SAC */}
+        <div className="rounded-xl border border-zinc-200 bg-white p-6 space-y-5">
+          <div className="flex items-start gap-2.5 border-b border-zinc-100 pb-4">
+            <Share2 className="w-5 h-5 text-indigo-600 mt-0.5 shrink-0" />
+            <div>
+              <h2 className="text-sm font-semibold text-zinc-900">
+                Redes Sociais & Canais de Atendimento (Fale Conosco / SAC)
+              </h2>
+              <p className="text-xs text-zinc-500 mt-0.5">
+                Informe os links (ou @usuário) das principais redes sociais da empresa. Junto com o WhatsApp e o E-mail Comercial cadastrados acima, eles aparecem automaticamente com link direto no Fale Conosco / SAC da Loja Virtual.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-medium text-zinc-600 mb-1">Instagram</label>
+              <input
+                value={form.socialInstagram || ''}
+                onChange={(e) => setForm({ ...form, socialInstagram: e.target.value })}
+                placeholder="https://instagram.com/suaempresa ou @suaempresa"
+                className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-600 mb-1">Facebook</label>
+              <input
+                value={form.socialFacebook || ''}
+                onChange={(e) => setForm({ ...form, socialFacebook: e.target.value })}
+                placeholder="https://facebook.com/suaempresa"
+                className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-600 mb-1">TikTok</label>
+              <input
+                value={form.socialTiktok || ''}
+                onChange={(e) => setForm({ ...form, socialTiktok: e.target.value })}
+                placeholder="https://tiktok.com/@suaempresa"
+                className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-600 mb-1">YouTube</label>
+              <input
+                value={form.socialYoutube || ''}
+                onChange={(e) => setForm({ ...form, socialYoutube: e.target.value })}
+                placeholder="https://youtube.com/@suaempresa"
+                className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-600 mb-1">LinkedIn</label>
+              <input
+                value={form.socialLinkedin || ''}
+                onChange={(e) => setForm({ ...form, socialLinkedin: e.target.value })}
+                placeholder="https://linkedin.com/company/suaempresa"
+                className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-600 mb-1">X (Twitter)</label>
+              <input
+                value={form.socialTwitter || ''}
+                onChange={(e) => setForm({ ...form, socialTwitter: e.target.value })}
+                placeholder="https://x.com/suaempresa"
+                className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-zinc-600 mb-1">Pinterest</label>
+              <input
+                value={form.socialPinterest || ''}
+                onChange={(e) => setForm({ ...form, socialPinterest: e.target.value })}
+                placeholder="https://pinterest.com/suaempresa"
+                className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Bloco 4: Área Dedicada de Configuração do PIX */}
         <div className="rounded-xl border border-zinc-200 bg-white p-6 space-y-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 pb-4">
             <div className="flex items-start gap-2.5">

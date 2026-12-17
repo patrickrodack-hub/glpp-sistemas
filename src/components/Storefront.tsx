@@ -5,13 +5,21 @@ import {
   CheckCircle2,
   CreditCard,
   Download,
+  ExternalLink,
+  Facebook,
   FileDown,
   FileUp,
+  Globe,
+  Headphones,
   Heart,
   Home,
+  Instagram,
   LayoutDashboard,
+  Linkedin,
   LogIn,
   LogOut,
+  Mail,
+  MessageCircle,
   MessageSquare,
   Minus,
   Moon,
@@ -28,9 +36,18 @@ import {
   Sun,
   Trash2,
   Truck,
+  Twitter,
   User,
   X,
+  Youtube,
 } from 'lucide-react';
+import {
+  buildEmailDirectUrl,
+  buildWhatsAppDirectUrl,
+  formatInstagramDisplay,
+  normalizeSocialUrl,
+  parseSocialLinks,
+} from '../lib/socialLinks.ts';
 import { useTheme } from '../lib/theme.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import {
@@ -2447,10 +2464,143 @@ export const Storefront: React.FC<StorefrontProps> = ({
           </div>
 
           <div className="space-y-2.5">
-            <p className="font-bold uppercase tracking-wider text-white">Atendimento & Gestão</p>
-            {company?.whatsapp && <p className="text-zinc-300 font-mono-num">WhatsApp: {company.whatsapp}</p>}
-            {company?.email && <p className="text-zinc-400">{company.email}</p>}
-            <div className="pt-1 flex flex-wrap items-center gap-2">
+            <p className="font-bold uppercase tracking-wider text-white flex items-center gap-1.5">
+              <Headphones className="w-3.5 h-3.5 text-[#E74C3C]" />
+              Fale Conosco / SAC
+            </p>
+            {(() => {
+              const companyLabel = company?.tradeName || company?.legalName || '';
+              const social = parseSocialLinks(company?.socialLinksJson);
+              const whatsappRaw = company?.whatsapp || company?.phone || '';
+              const whatsappUrl = buildWhatsAppDirectUrl(whatsappRaw, companyLabel);
+              const emailRaw = (company?.email || '').trim();
+              const emailUrl = buildEmailDirectUrl(emailRaw, companyLabel);
+              const instagramUrl = normalizeSocialUrl(social.instagram, 'instagram');
+              const instagramDisplay = formatInstagramDisplay(social.instagram);
+              const extraSocials = [
+                {
+                  key: 'facebook',
+                  label: 'Facebook',
+                  url: normalizeSocialUrl(social.facebook, 'facebook'),
+                  icon: <Facebook className="w-3.5 h-3.5" />,
+                },
+                {
+                  key: 'tiktok',
+                  label: 'TikTok',
+                  url: normalizeSocialUrl(social.tiktok, 'tiktok'),
+                  icon: <ExternalLink className="w-3.5 h-3.5" />,
+                },
+                {
+                  key: 'youtube',
+                  label: 'YouTube',
+                  url: normalizeSocialUrl(social.youtube, 'youtube'),
+                  icon: <Youtube className="w-3.5 h-3.5" />,
+                },
+                {
+                  key: 'linkedin',
+                  label: 'LinkedIn',
+                  url: normalizeSocialUrl(social.linkedin, 'linkedin'),
+                  icon: <Linkedin className="w-3.5 h-3.5" />,
+                },
+                {
+                  key: 'twitter',
+                  label: 'X',
+                  url: normalizeSocialUrl(social.twitter, 'twitter'),
+                  icon: <Twitter className="w-3.5 h-3.5" />,
+                },
+                {
+                  key: 'pinterest',
+                  label: 'Pinterest',
+                  url: normalizeSocialUrl(social.pinterest, 'pinterest'),
+                  icon: <ExternalLink className="w-3.5 h-3.5" />,
+                },
+                {
+                  key: 'website',
+                  label: 'Site',
+                  url: normalizeSocialUrl(company?.website, 'website'),
+                  icon: <Globe className="w-3.5 h-3.5" />,
+                },
+              ].filter((item) => Boolean(item.url));
+
+              return (
+                <>
+                  <ul className="space-y-1.5 text-xs">
+                    <li>
+                      {whatsappUrl ? (
+                        <a
+                          href={whatsappUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-2 text-zinc-200 hover:text-emerald-400 transition-colors"
+                        >
+                          <MessageCircle className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          <span className="font-mono-num">WhatsApp: {whatsappRaw}</span>
+                        </a>
+                      ) : (
+                        <span className="inline-flex items-center gap-2 text-zinc-500">
+                          <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>WhatsApp: não configurado</span>
+                        </span>
+                      )}
+                    </li>
+                    <li>
+                      {emailUrl ? (
+                        <a
+                          href={emailUrl}
+                          className="inline-flex items-center gap-2 text-zinc-200 hover:text-[#E74C3C] transition-colors break-all"
+                        >
+                          <Mail className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          <span>{emailRaw}</span>
+                        </a>
+                      ) : (
+                        <span className="inline-flex items-center gap-2 text-zinc-500">
+                          <Mail className="w-3.5 h-3.5 shrink-0" />
+                          <span>E-mail: não configurado</span>
+                        </span>
+                      )}
+                    </li>
+                    <li>
+                      {instagramUrl ? (
+                        <a
+                          href={instagramUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-2 text-zinc-200 hover:text-pink-400 transition-colors"
+                        >
+                          <Instagram className="w-3.5 h-3.5 text-pink-400 shrink-0" />
+                          <span>Instagram: {instagramDisplay}</span>
+                        </a>
+                      ) : (
+                        <span className="inline-flex items-center gap-2 text-zinc-500">
+                          <Instagram className="w-3.5 h-3.5 shrink-0" />
+                          <span>Instagram: não configurado</span>
+                        </span>
+                      )}
+                    </li>
+                  </ul>
+
+                  {extraSocials.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      {extraSocials.map((item) => (
+                        <a
+                          key={item.key}
+                          href={item.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          title={item.label}
+                          className="inline-flex items-center gap-1 rounded-[4px] border border-white/15 bg-white/5 hover:bg-white/15 px-2 py-1 text-[11px] text-zinc-200 transition-colors"
+                        >
+                          {item.icon}
+                          <span>{item.label}</span>
+                        </a>
+                      ))}
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+
+            <div className="pt-1.5 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={onOpenAdminAccess}
@@ -2459,13 +2609,24 @@ export const Storefront: React.FC<StorefrontProps> = ({
                 <LayoutDashboard className="w-3.5 h-3.5" />
                 Módulo Administrativo (ERP)
               </button>
-              <PWAInstallButton />
+              <PWAInstallButton company={company} />
             </div>
           </div>
         </div>
         <div className="border-t border-white/10">
-          <div className="max-w-7xl mx-auto px-6 lg:px-8 py-4 flex items-center justify-between text-[11px] text-zinc-400">
-            <span>© {new Date().getFullYear()} {company?.tradeName || company?.legalName || ''}. Todos os direitos reservados.</span>
+          <div className="max-w-7xl mx-auto px-6 lg:px-8 py-4 flex flex-col md:flex-row items-center justify-between gap-2 text-[11px] text-zinc-400 text-center md:text-left">
+            <span>
+              © {new Date().getFullYear()} {company?.tradeName || company?.legalName || ''}. Todos os direitos reservados.
+            </span>
+            <span className="text-zinc-300">
+              Desenvolvido por <strong className="font-semibold text-white">Patrick Pessoa</strong> ·{' '}
+              <a
+                href="mailto:patrickrodack@gmail.com"
+                className="underline decoration-white/30 hover:text-white transition-colors"
+              >
+                patrickrodack@gmail.com
+              </a>
+            </span>
             <span>Pagamento seguro via PIX, Cartão e Boleto</span>
           </div>
         </div>

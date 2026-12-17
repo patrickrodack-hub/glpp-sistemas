@@ -131,6 +131,10 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     root.style.setProperty('--theme-accent-hover', accentHover);
     root.style.setProperty('--theme-accent-rgb', `${r}, ${g}, ${b}`);
     root.style.setProperty('--brand-primary', accent);
+    root.style.setProperty(
+      '--brand-gradient',
+      `linear-gradient(135deg, ${accent} 0%, ${accentHover} 100%)`,
+    );
     root.style.setProperty('--store-coral', accent);
     root.style.setProperty('--store-coral-hover', accentHover);
 
