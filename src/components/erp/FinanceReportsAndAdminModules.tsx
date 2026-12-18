@@ -1035,6 +1035,7 @@ const PERMISSION_MODULES: Array<{ id: string; label: string; group: string }> = 
   { id: 'dashboard', label: 'Dashboard Executivo', group: 'Principal' },
   { id: 'messages', label: 'Caixa de Mensagens', group: 'Comercial' },
   { id: 'orders', label: 'Pedidos de Venda', group: 'Comercial' },
+  { id: 'sellers', label: 'Vendedores & Comissões', group: 'Comercial' },
   { id: 'quotes', label: 'Orçamentos', group: 'Comercial' },
   { id: 'customers', label: 'Clientes', group: 'Comercial' },
   { id: 'products', label: 'Produtos & Kits', group: 'Catálogo' },
@@ -1054,8 +1055,8 @@ const PERMISSION_MODULES: Array<{ id: string; label: string; group: string }> = 
 const ROLE_DEFAULT_MODULES: Record<string, string[]> = {
   super_admin: PERMISSION_MODULES.map((m) => m.id),
   admin: PERMISSION_MODULES.map((m) => m.id),
-  financeiro: ['dashboard', 'orders', 'customers', 'pricing', 'suppliers', 'purchases', 'finance', 'budgets', 'reports'],
-  comercial: ['dashboard', 'messages', 'orders', 'quotes', 'customers', 'products', 'pricing', 'production', 'reports'],
+  financeiro: ['dashboard', 'orders', 'sellers', 'customers', 'pricing', 'suppliers', 'purchases', 'finance', 'budgets', 'reports'],
+  comercial: ['dashboard', 'messages', 'orders', 'sellers', 'quotes', 'customers', 'products', 'pricing', 'production', 'reports'],
   estoque: ['dashboard', 'orders', 'products', 'raw-materials', 'suppliers', 'purchases', 'reports'],
   producao: ['dashboard', 'messages', 'orders', 'raw-materials', 'production', 'reports'],
   cliente: [],

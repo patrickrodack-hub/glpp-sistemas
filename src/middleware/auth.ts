@@ -18,6 +18,7 @@ export const ALL_ERP_MODULES = [
   'dashboard',
   'messages',
   'orders',
+  'sellers',
   'quotes',
   'customers',
   'products',
@@ -40,8 +41,8 @@ export type ErpPermissionModule = (typeof ALL_ERP_MODULES)[number] | 'superadmin
 export const DEFAULT_ROLE_PERMISSIONS: Record<UserRole, ErpPermissionModule[]> = {
   super_admin: [...ALL_ERP_MODULES, 'superadmin'],
   admin: [...ALL_ERP_MODULES],
-  financeiro: ['dashboard', 'orders', 'customers', 'pricing', 'suppliers', 'purchases', 'finance', 'budgets', 'reports'],
-  comercial: ['dashboard', 'messages', 'orders', 'quotes', 'customers', 'products', 'pricing', 'production', 'reports'],
+  financeiro: ['dashboard', 'orders', 'sellers', 'customers', 'pricing', 'suppliers', 'purchases', 'finance', 'budgets', 'reports'],
+  comercial: ['dashboard', 'messages', 'orders', 'sellers', 'quotes', 'customers', 'products', 'pricing', 'production', 'reports'],
   estoque: ['dashboard', 'orders', 'products', 'raw-materials', 'suppliers', 'purchases', 'reports'],
   producao: ['dashboard', 'messages', 'orders', 'raw-materials', 'production', 'reports'],
   cliente: [],

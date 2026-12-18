@@ -129,29 +129,119 @@ export interface PriceTable {
   active: boolean;
 }
 
-export interface Customer {
+export interface Seller {
   id: number;
+  tenantId: number;
+  userId?: number | null;
   code: string;
   name: string;
   document: string;
+  email: string;
+  phone: string;
+  whatsapp: string;
+  roleTitle: string;
+  team: string;
+  defaultCommissionRate: number;
+  commissionBase: 'net_products' | 'order_total' | 'gross_profit' | string;
+  monthlyGoal: number;
+  pixKey: string;
+  bankInfo: string;
+  hireDate: string;
+  status: 'active' | 'inactive' | string;
+  notes: string;
+  isDemo: boolean;
+  createdAt?: string;
+  // Live computed analytics returned by GET /api/sellers
+  ordersCount?: number;
+  totalSold?: number;
+  monthSold?: number;
+  totalCommission?: number;
+  pendingCommission?: number;
+  approvedCommission?: number;
+  paidCommission?: number;
+  goalProgressPercent?: number;
+}
+
+export interface CommissionStatementRow {
+  orderId: number;
+  orderNumber: string;
+  createdAt: string;
+  customerName: string;
+  salesChannel: string;
+  sellerId: number | null;
+  sellerName: string;
+  status: string;
+  paymentStatus: string;
+  subtotal: number;
+  discount: number;
+  freight: number;
+  total: number;
+  commissionBaseAmount: number;
+  commissionRate: number;
+  commissionAmount: number;
+  commissionStatus: 'pending' | 'approved' | 'paid' | 'cancelled' | string;
+  commissionPaidAt: string | null;
+}
+
+export interface CommissionStatementSummary {
+  ordersCount: number;
+  totalSold: number;
+  totalCommissionBase: number;
+  totalCommission: number;
+  pendingCommission: number;
+  approvedCommission: number;
+  paidCommission: number;
+  avgTicket: number;
+  avgCommissionRate: number;
+  monthlyGoal: number;
+  goalProgressPercent: number;
+}
+
+export interface Customer {
+  id: number;
+  code: string;
+  personType?: 'PF' | 'PJ' | string;
+  name: string;
+  tradeName?: string;
+  document: string;
+  stateRegistration?: string;
+  municipalRegistration?: string;
+  birthOrFoundationDate?: string;
+  contactPerson?: string;
   phone: string;
   whatsapp: string;
   email: string;
+  billingEmail?: string;
+  website?: string;
   address: string;
+  addressNumber?: string;
+  complement?: string;
+  neighborhood?: string;
   cep: string;
   city: string;
   state: string;
   customerGroup: string;
+  segment?: string;
+  originChannel?: string;
+  sellerId?: number | null;
   priceTableId: number | null;
   creditLimit: number;
+  defaultPaymentMethod?: string;
   paymentTerms: string;
   authorizedDiscount: number;
   financialBalance: number;
   status: string;
+  tagsJson?: string;
   addressesJson: string;
   notes: string;
   isDemo: boolean;
   createdAt?: string;
+  // Computed analytics returned by GET /api/customers
+  ordersCount?: number;
+  totalSpent?: number;
+  avgTicket?: number;
+  lastOrderDate?: string | null;
+  sellerName?: string;
 }
 
 export interface Supplier {
@@ -276,38 +366,77 @@ export interface OrderItem {
   digitalFileUrl: string;
 }
 
+export interface OrderChecklist {
+  paymentVerified?: boolean;
+  artApproved?: boolean;
+  separated?: boolean;
+  packed?: boolean;
+  invoiced?: boolean;
+  shipped?: boolean;
+  delivered?: boolean;
+}
+
 export interface Order {
   id: number;
   orderNumber: string;
   source: string;
+  salesChannel?: string;
+  externalOrderId?: string;
+  priority?: 'normal' | 'urgent' | 'vip' | string;
   customerId: number | null;
   customerName: string;
   customerEmail: string;
+  sellerId?: number | null;
+  sellerName?: string;
+  commissionRate?: number;
+  commissionBaseAmount?: number;
+  commissionAmount?: number;
+  commissionStatus?: 'pending' | 'approved' | 'paid' | 'cancelled' | string;
+  commissionPaidAt?: string | null;
   status: string;
   paymentStatus: string;
   paymentMethod: string;
+  paymentConditions?: string;
   installments: number;
   paymentReference: string;
   subtotal: number;
   discount: number;
   taxAmount: number;
   freight: number;
+  marketplaceFee?: number;
   total: number;
   couponCode: string;
   shippingAddressJson: string;
+  shippingMethod?: string;
   trackingCode: string;
   carrier: string;
+  shippingDeadline?: string;
   estimatedDelivery: string;
+  dispatchedAt?: string | null;
+  deliveredAt?: string | null;
+  invoiceNumber?: string;
+  invoiceKey?: string;
   artInstructions: string;
   artFileUrl: string;
   artPreviewUrl: string;
   artApproved: boolean;
   artApprovedAt: string | null;
+  checklistJson?: string;
   timelineJson: string;
   notes: string;
+  internalNotes?: string;
+  cancellationReason?: string;
   isDemo: boolean;
   createdAt: string;
   items?: OrderItem[];
+  // Enriched analytics returned by GET /api/orders
+  customerWhatsapp?: string;
+  customerPhone?: string;
+  customerDocument?: string;
+  customerCity?: string;
+  customerState?: string;
+  itemsCostTotal?: number;
+  estimatedNetProfit?: number;
 }
 
 export interface PurchaseOrderItem {

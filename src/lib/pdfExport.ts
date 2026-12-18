@@ -1,6 +1,8 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import type {
+  CommissionStatementRow,
+  CommissionStatementSummary,
   Company,
   DreReport,
   FinancialPerson,
@@ -9,6 +11,7 @@ import type {
   PurchaseOrder,
   PurchaseOrderItem,
   Quote,
+  Seller,
   Supplier,
 } from '../types.ts';
 import { formatCurrency, formatDate, parseJsonSafe, PRODUCT_TYPE_LABELS } from './format.ts';
@@ -322,14 +325,25 @@ export async function generateOrderPdf(company: Company | null, order: Order) {
   );
 
   // Structured 2-column official info boxes
-  const shipping = parseJsonSafe<{ cep?: string; address?: string }>(order.shippingAddressJson, {});
-  const sourceLabel =
-    order.source === 'store' ? 'Loja Virtual' : order.source === 'quote' ? 'Orçamento Convertido' : 'Painel ERP';
+  const shipping = parseJsonSafe<{
+    cep?: string;
+    address?: string;
+    number?: string;
+    complement?: string;
+    neighborhood?: string;
+    city?: string;
+    state?: string;
+  }>(order.shippingAddressJson, {});
+  const channelLabel =
+    order.salesChannel ||
+    (order.source === 'store' ? 'Loja Virtual' : order.source === 'quote' ? 'Orçamento Convertido' : 'ERP / Direto');
+  const priorityTag =
+    order.priority === 'vip' ? ' · PRIORIDADE VIP' : order.priority === 'urgent' ? ' · URGENTE' : '';
 
   doc.setDrawColor(203, 213, 225);
   doc.setFillColor(248, 250, 252);
-  doc.roundedRect(14, 40, 92, 34, 1.5, 1.5, 'FD');
-  doc.roundedRect(110, 40, 86, 34, 1.5, 1.5, 'FD');
+  doc.roundedRect(14, 40, 92, 40, 1.5, 1.5, 'FD');
+  doc.roundedRect(110, 40, 86, 40, 1.5, 1.5, 'FD');
 
   // Left box: Destinatário / Cliente
   doc.setFont('helvetica', 'bold');
@@ -343,53 +357,86 @@ export async function generateOrderPdf(company: Company | null, order: Order) {
   doc.text(order.customerName || 'Cliente não informado', 17, 51, { maxWidth: 86 });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
+  doc.setFontSize(7.8);
   doc.setTextColor(71, 85, 105);
-  if (order.customerEmail) {
-    doc.text(`Contato: ${order.customerEmail}`, 17, 56, { maxWidth: 86 });
+  const custMeta = [
+    order.customerDocument ? `CPF/CNPJ: ${order.customerDocument}` : null,
+    order.customerWhatsapp || order.customerPhone ? `Tel: ${order.customerWhatsapp || order.customerPhone}` : null,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  let custY = 55.8;
+  if (custMeta) {
+    doc.text(custMeta, 17, custY, { maxWidth: 86 });
+    custY += 4.6;
   }
-  const addrText = shipping.address
-    ? `Entrega: ${shipping.address}${shipping.cep ? ` · CEP ${shipping.cep}` : ''}`
-    : 'Entrega: Retirada / Digital conforme itens';
-  doc.text(addrText, 17, 61.5, { maxWidth: 86 });
+  if (order.customerEmail) {
+    doc.text(`E-mail: ${order.customerEmail}`, 17, custY, { maxWidth: 86 });
+    custY += 4.6;
+  }
+  const fullAddrParts = [
+    shipping.address,
+    shipping.number ? `nº ${shipping.number}` : null,
+    shipping.complement || null,
+    shipping.neighborhood || null,
+    shipping.city ? `${shipping.city}${shipping.state ? `/${shipping.state}` : ''}` : null,
+    shipping.cep ? `CEP ${shipping.cep}` : null,
+  ].filter(Boolean);
+  const addrText =
+    fullAddrParts.length > 0
+      ? `Entrega: ${fullAddrParts.join(', ')}`
+      : 'Entrega: Retirada / Digital conforme itens';
+  doc.text(addrText, 17, custY, { maxWidth: 86 });
 
   // Right box: Condições do Pedido
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(7.5);
   doc.setTextColor(brandRgb[0], brandRgb[1], brandRgb[2]);
-  doc.text('DADOS COMERCIAIS & LOGÍSTICA', 113, 45.5);
+  doc.text(`DADOS COMERCIAIS & LOGÍSTICA${priorityTag}`, 113, 45.5);
 
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(8);
-  doc.text(`Data do Pedido: ${formatDate(order.createdAt)} · Canal: ${sourceLabel}`, 113, 51);
+  doc.setFontSize(7.8);
   doc.text(
-    `Pagamento: ${order.paymentMethod}${order.installments > 1 ? ` (${order.installments}x)` : ''}`,
+    `Data: ${formatDate(order.createdAt)} · Canal: ${channelLabel}${order.externalOrderId ? ` (#${order.externalOrderId})` : ''}`,
     113,
-    56,
+    51,
+    { maxWidth: 80 },
+  );
+  doc.text(
+    `Vendedor: ${order.sellerName || 'Venda Direta'}${order.invoiceNumber ? ` · NF-e: ${order.invoiceNumber}` : ''}`,
+    113,
+    55.8,
+    { maxWidth: 80 },
+  );
+  doc.text(
+    `Pagamento: ${order.paymentMethod}${order.installments > 1 ? ` (${order.installments}x)` : ''}${order.paymentConditions ? ` · ${order.paymentConditions}` : ''}`,
+    113,
+    60.6,
+    { maxWidth: 80 },
   );
   doc.setFont('helvetica', 'bold');
-  doc.setTextColor(order.paymentStatus === 'confirmed' ? 21 : 180, order.paymentStatus === 'confirmed' ? 128 : 83, order.paymentStatus === 'confirmed' ? 61 : 9);
+  doc.setTextColor(
+    order.paymentStatus === 'confirmed' ? 21 : 180,
+    order.paymentStatus === 'confirmed' ? 128 : 83,
+    order.paymentStatus === 'confirmed' ? 61 : 9,
+  );
   doc.text(
-    `Status Financeiro: ${order.paymentStatus === 'confirmed' ? 'PAGAMENTO CONFIRMADO' : 'AGUARDANDO PAGAMENTO'}`,
+    `Financeiro: ${order.paymentStatus === 'confirmed' ? 'PAGAMENTO CONFIRMADO' : 'AGUARDANDO PAGAMENTO'}`,
     113,
-    61,
+    65.4,
   );
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
-  doc.text(
-    order.trackingCode
-      ? `Logística: ${order.carrier || 'Transportadora'} · Rastreio ${order.trackingCode}`
-      : `Previsão de Entrega: ${order.estimatedDelivery ? formatDate(order.estimatedDelivery) : 'A confirmar após produção'}`,
-    113,
-    66.5,
-    { maxWidth: 80 },
-  );
+  const logLine = order.trackingCode
+    ? `${order.shippingMethod || order.carrier || 'Envio'}: ${order.carrier ? `${order.carrier} · ` : ''}Rastreio ${order.trackingCode}`
+    : `${order.shippingMethod || 'Envio padrão'} · ${order.shippingDeadline ? `Prazo postagem: ${formatDate(order.shippingDeadline)}` : `Previsão: ${order.estimatedDelivery ? formatDate(order.estimatedDelivery) : 'A confirmar'}`}`;
+  doc.text(logLine, 113, 70.6, { maxWidth: 80 });
 
   // Items table
   const items = order.items ?? [];
   autoTable(doc, {
-    startY: 80,
+    startY: 85,
     head: [['#', 'SKU', 'Descrição do Produto / Serviço', 'Tipo', 'Qtd', 'Unitário', 'Subtotal']],
     body: items.map((i, idx) => [
       String(idx + 1).padStart(2, '0'),
@@ -1628,6 +1675,438 @@ export async function generatePaySlipPdf(
 
   const safeName = person.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
   doc.save(`${isSocio ? 'recibo-pro-labore' : 'holerite'}-${safeName}-${competenceMonth}.pdf`);
+}
+
+/**
+ * ETIQUETA DE ENVIO + DECLARAÇÃO DE CONTEÚDO — Padrão E-commerce / Marketplace
+ */
+export async function generateShippingLabelPdf(company: Company | null, order: Order) {
+  const doc = new jsPDF();
+  const logoPng = await resolveCompanyLogoPng(company);
+  const currency = company?.currency || 'BRL';
+  const shipping = parseJsonSafe<{
+    cep?: string;
+    address?: string;
+    number?: string;
+    complement?: string;
+    neighborhood?: string;
+    city?: string;
+    state?: string;
+  }>(order.shippingAddressJson, {});
+
+  // Cut frame for shipping label (top half of A4 — 105 x 148 style centered block)
+  const lx = 14;
+  const ly = 12;
+  const lw = 182;
+  const lh = 122;
+
+  doc.setDrawColor(100, 116, 139);
+  doc.setLineDashPattern([2, 2], 0);
+  doc.rect(lx, ly, lw, lh);
+  doc.setLineDashPattern([], 0);
+
+  // Label top banner
+  doc.setFillColor(15, 23, 42);
+  doc.rect(lx, ly, lw, 20, 'F');
+  let titleX = lx + 5;
+  if (logoPng && /^data:image\/(png|jpeg|jpg);base64,/i.test(logoPng)) {
+    try {
+      const fmt = logoPng.includes('image/png') ? 'PNG' : 'JPEG';
+      doc.setFillColor(255, 255, 255);
+      doc.roundedRect(lx + 4, ly + 3, 14, 14, 1.5, 1.5, 'F');
+      doc.addImage(logoPng, fmt, lx + 5, ly + 4, 12, 12);
+      titleX = lx + 22;
+    } catch {
+      titleX = lx + 5;
+    }
+  }
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.text('ETIQUETA DE EXPEDIÇÃO', titleX, ly + 9.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(203, 213, 225);
+  doc.text(
+    `${order.salesChannel || 'Venda Direta'}${order.externalOrderId ? ` · Ref. #${order.externalOrderId}` : ''} · ${order.shippingMethod || order.carrier || 'Entrega Padrão'}`,
+    titleX,
+    ly + 15.2,
+  );
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('courier', 'bold');
+  doc.setFontSize(11);
+  doc.text(order.orderNumber, lx + lw - 5, ly + 9.5, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.text(
+    order.invoiceNumber ? `NF-e: ${order.invoiceNumber}` : `Emissão: ${formatDate(order.createdAt)}`,
+    lx + lw - 5,
+    ly + 15.2,
+    { align: 'right' },
+  );
+
+  // Barcode & Tracking row
+  const bcY = ly + 23;
+  const trackingSeed = order.trackingCode || order.orderNumber;
+  drawVectorBarcode(doc, trackingSeed, lx + 6, bcY, 102, 16);
+  doc.setFont('courier', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text(order.trackingCode || order.orderNumber, lx + 57, bcY + 21, { align: 'center' });
+
+  doc.setFillColor(241, 245, 249);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(lx + 114, bcY, 62, 22, 1.5, 1.5, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7);
+  doc.setTextColor(71, 85, 105);
+  doc.text('TRANSPORTADORA / ENVIO', lx + 117, bcY + 5);
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(order.carrier || order.shippingMethod || 'Envio Padrão', lx + 117, bcY + 11, { maxWidth: 56 });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    order.priority === 'vip'
+      ? 'PRIORIDADE: VIP'
+      : order.priority === 'urgent'
+        ? 'PRIORIDADE: URGENTE'
+        : `Postagem até: ${order.shippingDeadline ? formatDate(order.shippingDeadline) : 'Imediata'}`,
+    lx + 117,
+    bcY + 17.5,
+  );
+
+  // Destinatário (highlighted large box)
+  const destY = bcY + 26;
+  doc.setDrawColor(15, 23, 42);
+  doc.setLineWidth(0.5);
+  doc.rect(lx + 6, destY, lw - 12, 42);
+  doc.setLineWidth(0.25);
+
+  doc.setFillColor(15, 23, 42);
+  doc.rect(lx + 6, destY, 36, 6.5, 'F');
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.text('DESTINATÁRIO', lx + 24, destY + 4.5, { align: 'center' });
+
+  const destCep = shipping.cep || '00000-000';
+  doc.setTextColor(15, 23, 42);
+  doc.setFont('courier', 'bold');
+  doc.setFontSize(13);
+  doc.text(`CEP: ${destCep}`, lx + lw - 10, destY + 6.5, { align: 'right' });
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.text(order.customerName || 'Destinatário não informado', lx + 10, destY + 14.5, { maxWidth: lw - 24 });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(30, 41, 59);
+  const streetLine = [
+    shipping.address || 'Endereço conforme cadastro / Retirada',
+    shipping.number ? `nº ${shipping.number}` : null,
+    shipping.complement || null,
+  ]
+    .filter(Boolean)
+    .join(', ');
+  doc.text(streetLine, lx + 10, destY + 21.5, { maxWidth: lw - 24 });
+
+  const cityLine = [
+    shipping.neighborhood || null,
+    shipping.city || order.customerCity || null,
+    shipping.state || order.customerState || null,
+  ]
+    .filter(Boolean)
+    .join(' — ');
+  if (cityLine) {
+    doc.setFont('helvetica', 'bold');
+    doc.text(cityLine, lx + 10, destY + 28, { maxWidth: lw - 24 });
+  }
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    [
+      order.customerWhatsapp || order.customerPhone ? `Tel: ${order.customerWhatsapp || order.customerPhone}` : null,
+      order.customerDocument ? `Doc: ${order.customerDocument}` : null,
+    ]
+      .filter(Boolean)
+      .join(' · ') || 'Contato registrado no sistema',
+    lx + 10,
+    destY + 36,
+  );
+
+  // Remetente compact strip
+  const remY = destY + 45;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.rect(lx + 6, remY, lw - 12, 22, 'FD');
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.2);
+  doc.setTextColor(71, 85, 105);
+  doc.text('REMETENTE', lx + 9, remY + 5);
+  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(8.5);
+  doc.text(company?.tradeName || company?.legalName || 'Empresa Remetente', lx + 9, remY + 10.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(51, 65, 85);
+  doc.text(
+    `${company?.address || ''}${company?.city ? ` · ${company.city}/${company.state || ''}` : ''}${company?.cep ? ` · CEP ${company.cep}` : ''}`,
+    lx + 9,
+    remY + 15.5,
+    { maxWidth: lw - 20 },
+  );
+  doc.text(
+    [company?.cnpj ? `CNPJ: ${company.cnpj}` : null, company?.whatsapp || company?.phone ? `Tel: ${company.whatsapp || company.phone}` : null]
+      .filter(Boolean)
+      .join(' · '),
+    lx + 9,
+    remY + 19.8,
+  );
+
+  // Content Declaration / Packing Slip (bottom half of A4)
+  const declY = ly + lh + 12;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10);
+  doc.setTextColor(15, 23, 42);
+  doc.text(`ROMANEIO / DECLARAÇÃO DE CONTEÚDO — ${order.orderNumber}`, 14, declY);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `Destinatário: ${order.customerName} · Total de volumes: 1 · Vendedor: ${order.sellerName || 'Direto'}`,
+    14,
+    declY + 5,
+  );
+
+  const items = order.items ?? [];
+  autoTable(doc, {
+    startY: declY + 9,
+    head: [['#', 'SKU', 'Descrição do Item', 'Qtd', 'Valor Decl.']],
+    body: items.map((item, idx) => [
+      String(idx + 1).padStart(2, '0'),
+      item.sku || '—',
+      item.productName,
+      String(item.quantity),
+      formatCurrency(item.totalPrice, currency),
+    ]),
+    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 8 },
+    bodyStyles: { fontSize: 8 },
+    columnStyles: {
+      0: { cellWidth: 10, halign: 'center' },
+      1: { cellWidth: 28 },
+      3: { cellWidth: 15, halign: 'center', fontStyle: 'bold' },
+      4: { cellWidth: 28, halign: 'right' },
+    },
+  });
+
+  const endY = ((doc as any).lastAutoTable?.finalY ?? declY + 50) + 7;
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(
+    `Valor Total Declarado: ${formatCurrency(order.total, currency)}   ·   Conferido por: ____________________________`,
+    14,
+    Math.min(282, endY),
+  );
+
+  doc.save(`Etiqueta-Envio-${order.orderNumber}.pdf`);
+}
+
+const COMMISSION_STATUS_PT: Record<string, string> = {
+  pending: 'Pendente',
+  approved: 'Aprovada',
+  paid: 'Paga',
+  cancelled: 'Cancelada',
+};
+
+const COMMISSION_BASE_PT: Record<string, string> = {
+  net_products: 'Produtos Líquidos (Subtotal - Desconto)',
+  order_total: 'Total do Pedido (com Frete)',
+  gross_profit: 'Margem Bruta (Venda - Custo)',
+};
+
+/**
+ * EXTRATO OFICIAL DE COMISSÕES DE VENDAS DO VENDEDOR
+ */
+export async function generateCommissionStatementPdf(
+  company: Company | null,
+  seller: Seller | null,
+  periodLabel: string,
+  summary: CommissionStatementSummary,
+  rows: CommissionStatementRow[],
+) {
+  const doc = new jsPDF();
+  const brandRgb = hexToRgb(company?.primaryColor || '#1D4ED8');
+  const currency = company?.currency || 'BRL';
+  const logoPng = await resolveCompanyLogoPng(company);
+
+  drawCompanyHeader(
+    doc,
+    company,
+    'EXTRATO DE COMISSÕES DE VENDAS',
+    `Período: ${periodLabel}`,
+    logoPng,
+  );
+
+  // Seller identification box
+  doc.setDrawColor(203, 213, 225);
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(14, 39, 182, 26, 2, 2, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(brandRgb[0], brandRgb[1], brandRgb[2]);
+  doc.text(seller ? 'IDENTIFICAÇÃO DO VENDEDOR / REPRESENTANTE' : 'CONSOLIDADO DA EQUIPE COMERCIAL', 18, 44.5);
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(10.5);
+  doc.text(
+    seller ? `${seller.name}${seller.code ? ` (${seller.code})` : ''}` : 'Todos os Vendedores',
+    18,
+    50.5,
+  );
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(71, 85, 105);
+  if (seller) {
+    doc.text(
+      `CPF/CNPJ: ${seller.document || '—'} · Cargo: ${seller.roleTitle || 'Consultor Comercial'}${seller.team ? ` · Equipe: ${seller.team}` : ''}`,
+      18,
+      56,
+    );
+    doc.text(
+      `Comissão Padrão: ${Number(seller.defaultCommissionRate || 0).toFixed(2)}% · Base: ${COMMISSION_BASE_PT[seller.commissionBase] || seller.commissionBase}`,
+      18,
+      61,
+    );
+    doc.text(
+      seller.pixKey ? `PIX: ${seller.pixKey}` : seller.bankInfo ? `Banco: ${seller.bankInfo}` : `E-mail: ${seller.email || '—'}`,
+      192,
+      56,
+      { align: 'right' },
+    );
+    doc.text(
+      seller.monthlyGoal > 0
+        ? `Meta Mensal: ${formatCurrency(seller.monthlyGoal, currency)} (${summary.goalProgressPercent.toFixed(0)}%)`
+        : `WhatsApp: ${seller.whatsapp || seller.phone || '—'}`,
+      192,
+      61,
+      { align: 'right' },
+    );
+  } else {
+    doc.text(
+      `Extrato gerencial consolidado de todas as comissões registradas no período ${periodLabel}.`,
+      18,
+      56.5,
+    );
+    doc.text(`Pedidos comissionados: ${summary.ordersCount} · Ticket médio: ${formatCurrency(summary.avgTicket, currency)}`, 18, 61.5);
+  }
+
+  // 4-Metric KPI Strip
+  const kpiY = 69;
+  const kpiW = 43.5;
+  const kpis = [
+    { label: 'TOTAL VENDIDO', value: formatCurrency(summary.totalSold, currency), sub: `${summary.ordersCount} pedido(s)` },
+    { label: 'BASE COMISSIONÁVEL', value: formatCurrency(summary.totalCommissionBase, currency), sub: `Média ${summary.avgCommissionRate.toFixed(2)}%` },
+    { label: 'TOTAL COMISSÕES', value: formatCurrency(summary.totalCommission, currency), sub: `Aprov.: ${formatCurrency(summary.approvedCommission, currency)}` },
+    { label: 'PENDENTE / PAGO', value: formatCurrency(summary.pendingCommission + summary.approvedCommission, currency), sub: `Pago: ${formatCurrency(summary.paidCommission, currency)}` },
+  ];
+
+  kpis.forEach((k, idx) => {
+    const x = 14 + idx * (kpiW + 2.66);
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(x, kpiY, kpiW, 19, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(6.4);
+    doc.setTextColor(100, 116, 139);
+    doc.text(k.label, x + 3, kpiY + 5);
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text(k.value, x + 3, kpiY + 11.5);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(6.8);
+    doc.setTextColor(100, 116, 139);
+    doc.text(k.sub, x + 3, kpiY + 16.5);
+  });
+
+  // Itemized Commissions Table
+  autoTable(doc, {
+    startY: kpiY + 24,
+    head: [['Pedido', 'Data', 'Cliente', 'Canal', 'Total Venda', 'Base Com.', '%', 'Comissão', 'Status']],
+    body: rows.map((r) => [
+      r.orderNumber,
+      formatDate(r.createdAt),
+      r.customerName,
+      r.salesChannel || 'ERP',
+      formatCurrency(r.total, currency),
+      formatCurrency(r.commissionBaseAmount, currency),
+      `${Number(r.commissionRate || 0).toFixed(1)}%`,
+      formatCurrency(r.commissionAmount, currency),
+      COMMISSION_STATUS_PT[r.commissionStatus] || r.commissionStatus,
+    ]),
+    headStyles: { fillColor: brandRgb, textColor: 255, fontSize: 7.4 },
+    bodyStyles: { fontSize: 7.4, textColor: [30, 41, 59] },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      0: { cellWidth: 23, fontStyle: 'bold' },
+      1: { cellWidth: 18 },
+      3: { cellWidth: 20 },
+      4: { halign: 'right', cellWidth: 22 },
+      5: { halign: 'right', cellWidth: 22 },
+      6: { halign: 'right', cellWidth: 11 },
+      7: { halign: 'right', cellWidth: 22, fontStyle: 'bold' },
+      8: { halign: 'center', cellWidth: 18 },
+    },
+  });
+
+  let endY = ((doc as any).lastAutoTable?.finalY ?? 150) + 8;
+  if (endY > 246) {
+    doc.addPage();
+    endY = 24;
+  }
+
+  // Settlement Summary Box
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(14, endY, 182, 20, 2, 2, 'FD');
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`Pendente: ${formatCurrency(summary.pendingCommission, currency)}`, 18, endY + 7);
+  doc.text(`Aprovada (a pagar): ${formatCurrency(summary.approvedCommission, currency)}`, 18, endY + 13.5);
+  doc.text(`Já Paga no Período: ${formatCurrency(summary.paidCommission, currency)}`, 92, endY + 7);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(6, 95, 70);
+  doc.text(
+    `TOTAL COMISSÕES: ${formatCurrency(summary.totalCommission, currency)}`,
+    192,
+    endY + 12.5,
+    { align: 'right' },
+  );
+
+  // Formal Signatures
+  const sigY = Math.min(272, endY + 38);
+  doc.setDrawColor(148, 163, 184);
+  doc.line(18, sigY, 94, sigY);
+  doc.line(116, sigY, 192, sigY);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.6);
+  doc.setTextColor(71, 85, 105);
+  doc.text(seller ? `Vendedor: ${seller.name}` : 'Gerência Comercial', 56, sigY + 4.5, { align: 'center' });
+  doc.text(`Financeiro / Diretoria — ${company?.tradeName || ''}`, 154, sigY + 4.5, { align: 'center' });
+
+  const slug = seller ? seller.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') : 'equipe-geral';
+  doc.save(`Extrato-Comissoes-${slug}-${new Date().toISOString().slice(0, 10)}.pdf`);
 }
 
 function escapeXmlCell(value: unknown): string {

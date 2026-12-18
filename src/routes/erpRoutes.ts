@@ -22,6 +22,7 @@ import {
   purchaseOrders,
   quotes,
   rawMaterials,
+  sellers,
   stockMovements,
   suppliers,
   supportTickets,
@@ -1052,7 +1053,7 @@ erpRouter.get(
 );
 
 // ============================================================
-// 5. CUSTOMERS
+// 5. CUSTOMERS (CRM PROFISSIONAL B2B/B2C + ANALYTICS)
 // ============================================================
 erpRouter.get(
   '/customers',
@@ -1060,31 +1061,83 @@ erpRouter.get(
   requireRole(['admin', 'comercial', 'financeiro']),
   async (req: AuthRequest, res) => {
     try {
-      const [rows, hiddenUsers] = await Promise.all([
+      const tenantId = req.tenantId!;
+      const [rows, hiddenUsers, tenantOrders, tenantSellers] = await Promise.all([
         db
           .select()
           .from(customers)
-          .where(eq(customers.tenantId, req.tenantId!))
+          .where(eq(customers.tenantId, tenantId))
           .orderBy(desc(customers.id)),
         db
           .select({ id: users.id, uid: users.uid, username: users.username })
           .from(users)
-          .where(eq(users.tenantId, req.tenantId!)),
+          .where(eq(users.tenantId, tenantId)),
+        db
+          .select({
+            customerId: orders.customerId,
+            total: orders.total,
+            status: orders.status,
+            createdAt: orders.createdAt,
+          })
+          .from(orders)
+          .where(eq(orders.tenantId, tenantId)),
+        db
+          .select({ id: sellers.id, name: sellers.name })
+          .from(sellers)
+          .where(eq(sellers.tenantId, tenantId)),
       ]);
+
+      const sellerMap = new Map(tenantSellers.map((s) => [s.id, s.name]));
+      const statsMap = new Map<
+        number,
+        { ordersCount: number; totalSpent: number; lastOrderDate: string | null }
+      >();
+
+      for (const o of tenantOrders) {
+        if (!o.customerId || o.status === 'Cancelado') continue;
+        const curr = statsMap.get(o.customerId) || {
+          ordersCount: 0,
+          totalSpent: 0,
+          lastOrderDate: null,
+        };
+        curr.ordersCount += 1;
+        curr.totalSpent = roundMoney(curr.totalSpent + Number(o.total || 0));
+        const iso = o.createdAt ? new Date(o.createdAt).toISOString() : null;
+        if (iso && (!curr.lastOrderDate || iso > curr.lastOrderDate)) {
+          curr.lastOrderDate = iso;
+        }
+        statsMap.set(o.customerId, curr);
+      }
+
       const hiddenUserIds = new Set(
         hiddenUsers.filter((u) => isHiddenSystemAccount(u)).map((u) => u.id),
       );
-      const visibleCustomers = rows.filter((c) => {
-        if (c.userId && hiddenUserIds.has(c.userId)) return false;
-        const n = String(c.name ?? '').trim().toLowerCase();
-        if (
-          c.customerGroup === 'Equipe Interna' &&
-          (n.includes('patrick pessoa') || n === 'administrador' || n === 'adm')
-        ) {
-          return false;
-        }
-        return true;
-      });
+      const visibleCustomers = rows
+        .filter((c) => {
+          if (c.userId && hiddenUserIds.has(c.userId)) return false;
+          const n = String(c.name ?? '').trim().toLowerCase();
+          if (
+            c.customerGroup === 'Equipe Interna' &&
+            (n.includes('patrick pessoa') || n === 'administrador' || n === 'adm')
+          ) {
+            return false;
+          }
+          return true;
+        })
+        .map((c) => {
+          const st = statsMap.get(c.id);
+          const ordersCount = st?.ordersCount ?? 0;
+          const totalSpent = st?.totalSpent ?? 0;
+          return {
+            ...c,
+            ordersCount,
+            totalSpent,
+            avgTicket: ordersCount > 0 ? roundMoney(totalSpent / ordersCount) : 0,
+            lastOrderDate: st?.lastOrderDate ?? null,
+            sellerName: c.sellerId ? sellerMap.get(c.sellerId) ?? '' : '',
+          };
+        });
+
       res.json({ customers: visibleCustomers });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao listar clientes.');
@@ -1099,32 +1152,64 @@ erpRouter.post(
   async (req: AuthRequest, res) => {
     try {
       const b = req.body;
-      if (!b.name) {
+      if (!b.name || !String(b.name).trim()) {
         res.status(400).json({ error: 'Nome ou Razão Social é obrigatório.' });
         return;
       }
       const code = String(b.code || `CLI-${Date.now().toString().slice(-4)}`);
+      const tagsJson = Array.isArray(b.tags)
+        ? JSON.stringify(b.tags.map((t: any) => String(t).trim()).filter(Boolean))
+        : typeof b.tagsJson === 'string'
+          ? b.tagsJson
+          : '[]';
+
+      let validSellerId: number | null = null;
+      if (b.sellerId) {
+        const [ownedSeller] = await db
+          .select({ id: sellers.id })
+          .from(sellers)
+          .where(and(eq(sellers.id, Number(b.sellerId)), eq(sellers.tenantId, req.tenantId!)))
+          .limit(1);
+        validSellerId = ownedSeller ? ownedSeller.id : null;
+      }
+
       const [created] = await db
         .insert(customers)
         .values({
           tenantId: req.tenantId!,
           code,
+          personType: b.personType === 'PJ' ? 'PJ' : 'PF',
           name: String(b.name).trim(),
-          document: String(b.document ?? ''),
-          phone: String(b.phone ?? ''),
-          whatsapp: String(b.whatsapp ?? ''),
-          email: String(b.email ?? ''),
-          address: String(b.address ?? ''),
-          cep: String(b.cep ?? ''),
-          city: String(b.city ?? ''),
-          state: String(b.state ?? ''),
-          customerGroup: String(b.customerGroup ?? 'Varejo'),
+          tradeName: String(b.tradeName ?? '').trim(),
+          document: String(b.document ?? '').trim(),
+          stateRegistration: String(b.stateRegistration ?? '').trim(),
+          municipalRegistration: String(b.municipalRegistration ?? '').trim(),
+          birthOrFoundationDate: String(b.birthOrFoundationDate ?? '').trim(),
+          contactPerson: String(b.contactPerson ?? '').trim(),
+          phone: String(b.phone ?? '').trim(),
+          whatsapp: String(b.whatsapp ?? '').trim(),
+          email: String(b.email ?? '').trim(),
+          billingEmail: String(b.billingEmail ?? '').trim(),
+          website: String(b.website ?? '').trim(),
+          address: String(b.address ?? '').trim(),
+          addressNumber: String(b.addressNumber ?? '').trim(),
+          complement: String(b.complement ?? '').trim(),
+          neighborhood: String(b.neighborhood ?? '').trim(),
+          cep: String(b.cep ?? '').trim(),
+          city: String(b.city ?? '').trim(),
+          state: String(b.state ?? '').trim().toUpperCase().slice(0, 2),
+          customerGroup: String(b.customerGroup ?? 'Varejo').trim(),
+          segment: String(b.segment ?? '').trim(),
+          originChannel: String(b.originChannel ?? 'ERP / Direto').trim(),
+          sellerId: validSellerId,
           priceTableId: b.priceTableId ? Number(b.priceTableId) : null,
-          creditLimit: Number(b.creditLimit ?? 0),
-          paymentTerms: String(b.paymentTerms ?? 'À vista / PIX'),
-          authorizedDiscount: Number(b.authorizedDiscount ?? 0),
+          creditLimit: Math.max(0, Number(b.creditLimit ?? 0)),
+          defaultPaymentMethod: String(b.defaultPaymentMethod ?? 'PIX').trim(),
+          paymentTerms: String(b.paymentTerms ?? 'À vista / PIX').trim(),
+          authorizedDiscount: Math.max(0, Math.min(100, Number(b.authorizedDiscount ?? 0))),
           status: String(b.status ?? 'active'),
-          notes: String(b.notes ?? ''),
+          tagsJson,
+          notes: String(b.notes ?? '').trim(),
         })
         .returning();
 
@@ -1144,31 +1229,100 @@ erpRouter.put(
     try {
       const id = Number(req.params['id']);
       const b = req.body;
+      if (!b.name || !String(b.name).trim()) {
+        res.status(400).json({ error: 'Nome ou Razão Social é obrigatório.' });
+        return;
+      }
+      let validSellerId: number | null = null;
+      if (b.sellerId) {
+        const [ownedSeller] = await db
+          .select({ id: sellers.id })
+          .from(sellers)
+          .where(and(eq(sellers.id, Number(b.sellerId)), eq(sellers.tenantId, req.tenantId!)))
+          .limit(1);
+        validSellerId = ownedSeller ? ownedSeller.id : null;
+      }
+      const tagsJson = Array.isArray(b.tags)
+        ? JSON.stringify(b.tags.map((t: any) => String(t).trim()).filter(Boolean))
+        : typeof b.tagsJson === 'string'
+          ? b.tagsJson
+          : undefined;
+
+      const updateValues: Record<string, any> = {
+        personType: b.personType === 'PJ' ? 'PJ' : 'PF',
+        name: String(b.name ?? '').trim(),
+        tradeName: String(b.tradeName ?? '').trim(),
+        document: String(b.document ?? '').trim(),
+        stateRegistration: String(b.stateRegistration ?? '').trim(),
+        municipalRegistration: String(b.municipalRegistration ?? '').trim(),
+        birthOrFoundationDate: String(b.birthOrFoundationDate ?? '').trim(),
+        contactPerson: String(b.contactPerson ?? '').trim(),
+        phone: String(b.phone ?? '').trim(),
+        whatsapp: String(b.whatsapp ?? '').trim(),
+        email: String(b.email ?? '').trim(),
+        billingEmail: String(b.billingEmail ?? '').trim(),
+        website: String(b.website ?? '').trim(),
+        address: String(b.address ?? '').trim(),
+        addressNumber: String(b.addressNumber ?? '').trim(),
+        complement: String(b.complement ?? '').trim(),
+        neighborhood: String(b.neighborhood ?? '').trim(),
+        cep: String(b.cep ?? '').trim(),
+        city: String(b.city ?? '').trim(),
+        state: String(b.state ?? '').trim().toUpperCase().slice(0, 2),
+        customerGroup: String(b.customerGroup ?? 'Varejo').trim(),
+        segment: String(b.segment ?? '').trim(),
+        originChannel: String(b.originChannel ?? 'ERP / Direto').trim(),
+        sellerId: validSellerId,
+        priceTableId: b.priceTableId ? Number(b.priceTableId) : null,
+        creditLimit: Math.max(0, Number(b.creditLimit ?? 0)),
+        defaultPaymentMethod: String(b.defaultPaymentMethod ?? 'PIX').trim(),
+        paymentTerms: String(b.paymentTerms ?? 'À vista / PIX').trim(),
+        authorizedDiscount: Math.max(0, Math.min(100, Number(b.authorizedDiscount ?? 0))),
+        status: String(b.status ?? 'active'),
+        notes: String(b.notes ?? '').trim(),
+      };
+      if (tagsJson !== undefined) updateValues.tagsJson = tagsJson;
+
       const [updated] = await db
         .update(customers)
-        .set({
-          name: String(b.name ?? '').trim(),
-          document: String(b.document ?? ''),
-          phone: String(b.phone ?? ''),
-          whatsapp: String(b.whatsapp ?? ''),
-          email: String(b.email ?? ''),
-          address: String(b.address ?? ''),
-          cep: String(b.cep ?? ''),
-          city: String(b.city ?? ''),
-          state: String(b.state ?? ''),
-          customerGroup: String(b.customerGroup ?? 'Varejo'),
-          priceTableId: b.priceTableId ? Number(b.priceTableId) : null,
-          creditLimit: Number(b.creditLimit ?? 0),
-          paymentTerms: String(b.paymentTerms ?? 'À vista / PIX'),
-          authorizedDiscount: Number(b.authorizedDiscount ?? 0),
-          status: String(b.status ?? 'active'),
-          notes: String(b.notes ?? ''),
-        })
+        .set(updateValues)
         .where(and(eq(customers.id, id), eq(customers.tenantId, req.tenantId!)))
         .returning();
+
+      if (!updated) {
+        res.status(404).json({ error: 'Cliente não encontrado.' });
+        return;
+      }
+      await logAudit(req, 'UPDATE_CUSTOMER', 'customers', id, { name: updated.name });
       res.json({ customer: updated });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao atualizar cliente.');
+    }
+  },
+);
+
+erpRouter.delete(
+  '/customers/:id',
+  requireAuth,
+  requireRole(['admin', 'comercial']),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params['id']);
+      const tenantId = req.tenantId!;
+      const [existing] = await db
+        .select()
+        .from(customers)
+        .where(and(eq(customers.id, id), eq(customers.tenantId, tenantId)))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Cliente não encontrado.' });
+        return;
+      }
+      await db.delete(customers).where(and(eq(customers.id, id), eq(customers.tenantId, tenantId)));
+      await logAudit(req, 'DELETE_CUSTOMER', 'customers', id, { name: existing.name });
+      res.json({ deleted: true });
+    } catch (err) {
+      sanitizeError(res, err, 'Não foi possível excluir este cliente (pode haver pedidos vinculados).');
     }
   },
 );
@@ -1202,6 +1356,508 @@ erpRouter.get(
       res.json({ orders: custOrders, quotes: custQuotes, transactions: custTx });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao buscar histórico do cliente.');
+    }
+  },
+);
+
+// ============================================================
+// 5B. VENDEDORES & EXTRATO DE COMISSÕES DE VENDAS
+// ============================================================
+function computeOrderCommissionValues(params: {
+  subtotal: number;
+  discount: number;
+  total: number;
+  itemsCostTotal?: number;
+  commissionRate: number;
+  commissionBase?: string;
+}) {
+  const rate = Math.max(0, Math.min(100, Number(params.commissionRate || 0)));
+  let baseAmount = 0;
+  if (params.commissionBase === 'order_total') {
+    baseAmount = Math.max(0, Number(params.total || 0));
+  } else if (params.commissionBase === 'gross_profit') {
+    baseAmount = Math.max(
+      0,
+      Number(params.subtotal || 0) - Number(params.discount || 0) - Number(params.itemsCostTotal || 0),
+    );
+  } else {
+    // Default: net_products (subtotal - discount, excluding freight)
+    baseAmount = Math.max(0, Number(params.subtotal || 0) - Number(params.discount || 0));
+  }
+  const commissionBaseAmount = roundMoney(baseAmount);
+  const commissionAmount = roundMoney((commissionBaseAmount * rate) / 100);
+  return { commissionRate: rate, commissionBaseAmount, commissionAmount };
+}
+
+erpRouter.get(
+  '/sellers',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'financeiro', 'producao', 'estoque']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const [allSellers, tenantOrders] = await Promise.all([
+        db
+          .select()
+          .from(sellers)
+          .where(eq(sellers.tenantId, tenantId))
+          .orderBy(desc(sellers.id)),
+        db
+          .select({
+            sellerId: orders.sellerId,
+            total: orders.total,
+            status: orders.status,
+            commissionAmount: orders.commissionAmount,
+            commissionStatus: orders.commissionStatus,
+            createdAt: orders.createdAt,
+          })
+          .from(orders)
+          .where(eq(orders.tenantId, tenantId)),
+      ]);
+
+      const currentYm = new Date().toISOString().slice(0, 7);
+      const metricsBySeller = new Map<
+        number,
+        {
+          ordersCount: number;
+          totalSold: number;
+          monthSold: number;
+          totalCommission: number;
+          pendingCommission: number;
+          approvedCommission: number;
+          paidCommission: number;
+        }
+      >();
+
+      for (const o of tenantOrders) {
+        if (!o.sellerId || o.status === 'Cancelado' || o.commissionStatus === 'cancelled') continue;
+        const m = metricsBySeller.get(o.sellerId) || {
+          ordersCount: 0,
+          totalSold: 0,
+          monthSold: 0,
+          totalCommission: 0,
+          pendingCommission: 0,
+          approvedCommission: 0,
+          paidCommission: 0,
+        };
+        m.ordersCount += 1;
+        m.totalSold = roundMoney(m.totalSold + Number(o.total || 0));
+        const ym = o.createdAt ? new Date(o.createdAt).toISOString().slice(0, 7) : '';
+        if (ym === currentYm) {
+          m.monthSold = roundMoney(m.monthSold + Number(o.total || 0));
+        }
+        const comm = Number(o.commissionAmount || 0);
+        m.totalCommission = roundMoney(m.totalCommission + comm);
+        if (o.commissionStatus === 'paid') {
+          m.paidCommission = roundMoney(m.paidCommission + comm);
+        } else if (o.commissionStatus === 'approved') {
+          m.approvedCommission = roundMoney(m.approvedCommission + comm);
+        } else {
+          m.pendingCommission = roundMoney(m.pendingCommission + comm);
+        }
+        metricsBySeller.set(o.sellerId, m);
+      }
+
+      res.json({
+        sellers: allSellers.map((s) => {
+          const m = metricsBySeller.get(s.id);
+          const monthSold = m?.monthSold ?? 0;
+          const goal = Number(s.monthlyGoal || 0);
+          return {
+            ...s,
+            ordersCount: m?.ordersCount ?? 0,
+            totalSold: m?.totalSold ?? 0,
+            monthSold,
+            totalCommission: m?.totalCommission ?? 0,
+            pendingCommission: m?.pendingCommission ?? 0,
+            approvedCommission: m?.approvedCommission ?? 0,
+            paidCommission: m?.paidCommission ?? 0,
+            goalProgressPercent: goal > 0 ? Number(((monthSold / goal) * 100).toFixed(1)) : 0,
+          };
+        }),
+      });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar vendedores.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/sellers',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const b = req.body;
+      if (!b.name || !String(b.name).trim()) {
+        res.status(400).json({ error: 'Nome do vendedor é obrigatório.' });
+        return;
+      }
+      const [created] = await db
+        .insert(sellers)
+        .values({
+          tenantId: req.tenantId!,
+          userId: b.userId ? Number(b.userId) : null,
+          code: String(b.code || `VEND-${Date.now().toString().slice(-4)}`).trim(),
+          name: String(b.name).trim(),
+          document: String(b.document ?? '').trim(),
+          email: String(b.email ?? '').trim(),
+          phone: String(b.phone ?? '').trim(),
+          whatsapp: String(b.whatsapp ?? '').trim(),
+          roleTitle: String(b.roleTitle ?? 'Vendedor Interno').trim(),
+          team: String(b.team ?? 'Comercial').trim(),
+          defaultCommissionRate: Math.max(0, Math.min(100, Number(b.defaultCommissionRate ?? 5))),
+          commissionBase: ['net_products', 'order_total', 'gross_profit'].includes(String(b.commissionBase))
+            ? String(b.commissionBase)
+            : 'net_products',
+          monthlyGoal: Math.max(0, Number(b.monthlyGoal ?? 20000)),
+          pixKey: String(b.pixKey ?? '').trim(),
+          bankInfo: String(b.bankInfo ?? '').trim(),
+          hireDate: String(b.hireDate ?? '').trim(),
+          status: b.status === 'inactive' ? 'inactive' : 'active',
+          notes: String(b.notes ?? '').trim(),
+        })
+        .returning();
+
+      await logAudit(req, 'CREATE_SELLER', 'sellers', created.id, { name: created.name });
+      res.status(201).json({ seller: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao cadastrar vendedor.');
+    }
+  },
+);
+
+erpRouter.put(
+  '/sellers/:id',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params['id']);
+      const b = req.body;
+      if (!b.name || !String(b.name).trim()) {
+        res.status(400).json({ error: 'Nome do vendedor é obrigatório.' });
+        return;
+      }
+      const [updated] = await db
+        .update(sellers)
+        .set({
+          name: String(b.name ?? '').trim(),
+          document: String(b.document ?? '').trim(),
+          email: String(b.email ?? '').trim(),
+          phone: String(b.phone ?? '').trim(),
+          whatsapp: String(b.whatsapp ?? '').trim(),
+          roleTitle: String(b.roleTitle ?? 'Vendedor Interno').trim(),
+          team: String(b.team ?? 'Comercial').trim(),
+          defaultCommissionRate: Math.max(0, Math.min(100, Number(b.defaultCommissionRate ?? 5))),
+          commissionBase: ['net_products', 'order_total', 'gross_profit'].includes(String(b.commissionBase))
+            ? String(b.commissionBase)
+            : 'net_products',
+          monthlyGoal: Math.max(0, Number(b.monthlyGoal ?? 20000)),
+          pixKey: String(b.pixKey ?? '').trim(),
+          bankInfo: String(b.bankInfo ?? '').trim(),
+          hireDate: String(b.hireDate ?? '').trim(),
+          status: b.status === 'inactive' ? 'inactive' : 'active',
+          notes: String(b.notes ?? '').trim(),
+        })
+        .where(and(eq(sellers.id, id), eq(sellers.tenantId, req.tenantId!)))
+        .returning();
+
+      if (!updated) {
+        res.status(404).json({ error: 'Vendedor não encontrado.' });
+        return;
+      }
+      await logAudit(req, 'UPDATE_SELLER', 'sellers', id, { name: updated.name });
+      res.json({ seller: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar vendedor.');
+    }
+  },
+);
+
+erpRouter.delete(
+  '/sellers/:id',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params['id']);
+      const tenantId = req.tenantId!;
+      const [existing] = await db
+        .select()
+        .from(sellers)
+        .where(and(eq(sellers.id, id), eq(sellers.tenantId, tenantId)))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Vendedor não encontrado.' });
+        return;
+      }
+      await db.delete(sellers).where(and(eq(sellers.id, id), eq(sellers.tenantId, tenantId)));
+      await logAudit(req, 'DELETE_SELLER', 'sellers', id, { name: existing.name });
+      res.json({ deleted: true });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao excluir vendedor.');
+    }
+  },
+);
+
+erpRouter.get(
+  '/commissions/statement',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const sellerIdParam = String(req.query['sellerId'] ?? 'all');
+      const fromParam = String(req.query['from'] ?? '').trim();
+      const toParam = String(req.query['to'] ?? '').trim();
+      const statusParam = String(req.query['status'] ?? 'all');
+
+      const [allOrders, allSellers] = await Promise.all([
+        db
+          .select()
+          .from(orders)
+          .where(eq(orders.tenantId, tenantId))
+          .orderBy(desc(orders.createdAt)),
+        db.select().from(sellers).where(eq(sellers.tenantId, tenantId)),
+      ]);
+
+      const sellerMap = new Map(allSellers.map((s) => [s.id, s]));
+      const selectedSeller =
+        sellerIdParam !== 'all' ? sellerMap.get(Number(sellerIdParam)) ?? null : null;
+
+      const filtered = allOrders.filter((o) => {
+        if (!o.sellerId && !o.sellerName) return false;
+        if (o.status === 'Cancelado') return false;
+        if (sellerIdParam !== 'all' && Number(o.sellerId) !== Number(sellerIdParam)) return false;
+        const orderDate = o.createdAt ? new Date(o.createdAt).toISOString().slice(0, 10) : '';
+        if (fromParam && orderDate < fromParam) return false;
+        if (toParam && orderDate > toParam) return false;
+        if (statusParam !== 'all' && (o.commissionStatus || 'pending') !== statusParam) return false;
+        return true;
+      });
+
+      const rows = filtered.map((o) => ({
+        orderId: o.id,
+        orderNumber: o.orderNumber,
+        createdAt: o.createdAt ? new Date(o.createdAt).toISOString() : '',
+        customerName: o.customerName,
+        salesChannel: o.salesChannel || 'Loja Virtual',
+        sellerId: o.sellerId,
+        sellerName: o.sellerName || (o.sellerId ? sellerMap.get(o.sellerId)?.name || 'Vendedor' : '—'),
+        status: o.status,
+        paymentStatus: o.paymentStatus,
+        subtotal: Number(o.subtotal || 0),
+        discount: Number(o.discount || 0),
+        freight: Number(o.freight || 0),
+        total: Number(o.total || 0),
+        commissionBaseAmount: Number(o.commissionBaseAmount || Math.max(0, Number(o.subtotal || 0) - Number(o.discount || 0))),
+        commissionRate: Number(o.commissionRate || 0),
+        commissionAmount: Number(o.commissionAmount || 0),
+        commissionStatus: o.commissionStatus || 'pending',
+        commissionPaidAt: o.commissionPaidAt || null,
+      }));
+
+      const totalSold = roundMoney(rows.reduce((a, r) => a + r.total, 0));
+      const totalCommissionBase = roundMoney(rows.reduce((a, r) => a + r.commissionBaseAmount, 0));
+      const totalCommission = roundMoney(rows.reduce((a, r) => a + r.commissionAmount, 0));
+      const pendingCommission = roundMoney(
+        rows.filter((r) => r.commissionStatus === 'pending').reduce((a, r) => a + r.commissionAmount, 0),
+      );
+      const approvedCommission = roundMoney(
+        rows.filter((r) => r.commissionStatus === 'approved').reduce((a, r) => a + r.commissionAmount, 0),
+      );
+      const paidCommission = roundMoney(
+        rows.filter((r) => r.commissionStatus === 'paid').reduce((a, r) => a + r.commissionAmount, 0),
+      );
+      const monthlyGoal = selectedSeller
+        ? Number(selectedSeller.monthlyGoal || 0)
+        : roundMoney(allSellers.filter((s) => s.status === 'active').reduce((a, s) => a + Number(s.monthlyGoal || 0), 0));
+
+      res.json({
+        seller: selectedSeller,
+        summary: {
+          ordersCount: rows.length,
+          totalSold,
+          totalCommissionBase,
+          totalCommission,
+          pendingCommission,
+          approvedCommission,
+          paidCommission,
+          avgTicket: rows.length > 0 ? roundMoney(totalSold / rows.length) : 0,
+          avgCommissionRate:
+            totalCommissionBase > 0
+              ? Number(((totalCommission / totalCommissionBase) * 100).toFixed(2))
+              : 0,
+          monthlyGoal,
+          goalProgressPercent:
+            monthlyGoal > 0 ? Number(((totalSold / monthlyGoal) * 100).toFixed(1)) : 0,
+        },
+        rows,
+      });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao gerar extrato de comissões.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/commissions/bulk-status',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const orderIds = Array.isArray(req.body.orderIds)
+        ? req.body.orderIds.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0)
+        : [];
+      const nextStatus = String(req.body.commissionStatus || 'approved');
+      if (orderIds.length === 0) {
+        res.status(400).json({ error: 'Selecione ao menos um pedido.' });
+        return;
+      }
+      if (!['pending', 'approved', 'cancelled'].includes(nextStatus)) {
+        res.status(400).json({ error: 'Status de comissão inválido.' });
+        return;
+      }
+
+      const targetOrders = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.tenantId, tenantId), inArray(orders.id, orderIds)));
+
+      let updatedCount = 0;
+      for (const o of targetOrders) {
+        if (o.commissionStatus === 'paid') continue; // Never overwrite already-paid commissions
+        await db
+          .update(orders)
+          .set({ commissionStatus: nextStatus, updatedAt: new Date() })
+          .where(eq(orders.id, o.id));
+        updatedCount += 1;
+      }
+
+      await logAudit(req, 'BULK_COMMISSION_STATUS', 'orders', orderIds.join(','), {
+        nextStatus,
+        updatedCount,
+      });
+      res.json({ updatedCount });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar status das comissões.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/sellers/:id/pay-commissions',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const sellerId = Number(req.params['id']);
+      const b = req.body || {};
+      const [seller] = await db
+        .select()
+        .from(sellers)
+        .where(and(eq(sellers.id, sellerId), eq(sellers.tenantId, tenantId)))
+        .limit(1);
+      if (!seller) {
+        res.status(404).json({ error: 'Vendedor não encontrado.' });
+        return;
+      }
+
+      const requestedIds: number[] = Array.isArray(b.orderIds)
+        ? b.orderIds.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0)
+        : [];
+
+      const sellerOrders = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.tenantId, tenantId), eq(orders.sellerId, sellerId)));
+
+      const eligible = sellerOrders.filter((o) => {
+        if (o.status === 'Cancelado') return false;
+        if (o.commissionStatus === 'paid' || o.commissionStatus === 'cancelled') return false;
+        if (Number(o.commissionAmount || 0) <= 0) return false;
+        if (requestedIds.length > 0 && !requestedIds.includes(o.id)) return false;
+        return true;
+      });
+
+      if (eligible.length === 0) {
+        res.status(400).json({ error: 'Nenhuma comissão em aberto encontrada para liquidação.' });
+        return;
+      }
+
+      const paidDate = String(b.paidAt || new Date().toISOString().slice(0, 10)).slice(0, 10);
+      const totalToPay = roundMoney(eligible.reduce((acc, o) => acc + Number(o.commissionAmount || 0), 0));
+
+      for (const o of eligible) {
+        await db
+          .update(orders)
+          .set({
+            commissionStatus: 'paid',
+            commissionPaidAt: paidDate,
+            updatedAt: new Date(),
+          })
+          .where(eq(orders.id, o.id));
+      }
+
+      const generateFinance = b.generateFinancial !== false;
+      let financialTxId: number | null = null;
+      if (generateFinance) {
+        let validBankAccountId: number | null = null;
+        if (b.bankAccountId) {
+          const [ownedBank] = await db
+            .select({ id: bankAccounts.id })
+            .from(bankAccounts)
+            .where(and(eq(bankAccounts.id, Number(b.bankAccountId)), eq(bankAccounts.tenantId, tenantId)))
+            .limit(1);
+          validBankAccountId = ownedBank ? ownedBank.id : null;
+        }
+        const paymentMethod = String(b.paymentMethod || (seller.pixKey ? 'PIX' : 'Transferência TED/DOC'));
+        const markAsPaidInFinance = b.markFinancePaid === true;
+        const [tx] = await db
+          .insert(financialTransactions)
+          .values({
+            tenantId,
+            type: 'payable',
+            category: 'Comissões de Vendas',
+            costCenter: 'Comercial',
+            expenseNature: 'variavel',
+            description: `Fechamento de Comissão — ${seller.name} (${eligible.length} pedido${eligible.length > 1 ? 's' : ''})`,
+            amount: totalToPay,
+            paidAmount: markAsPaidInFinance ? totalToPay : 0,
+            dueDate: paidDate,
+            competenceMonth: paidDate.slice(0, 7),
+            paidAt: markAsPaidInFinance ? paidDate : null,
+            status: markAsPaidInFinance ? 'paid' : 'pending',
+            paymentMethod,
+            reconciled: markAsPaidInFinance,
+            documentNumber: `COM-${seller.code}-${paidDate.replace(/-/g, '')}`,
+            notes: `Pedidos: ${eligible.map((e) => e.orderNumber).join(', ')}${seller.pixKey ? ` · PIX: ${seller.pixKey}` : ''}`,
+            referenceType: 'commission_payout',
+            referenceId: seller.id,
+            bankAccountId: validBankAccountId,
+          })
+          .returning();
+        financialTxId = tx.id;
+      }
+
+      await logAudit(req, 'PAY_SELLER_COMMISSIONS', 'sellers', seller.id, {
+        sellerName: seller.name,
+        ordersCount: eligible.length,
+        totalToPay,
+        financialTxId,
+      });
+
+      res.status(201).json({
+        paidOrdersCount: eligible.length,
+        totalPaid: totalToPay,
+        financialTxId,
+        message: `Comissão de ${seller.name} (${eligible.length} pedido(s)) fechada com sucesso${generateFinance ? ' e lançada em Contas a Pagar no Financeiro' : ''}.`,
+      });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao fechar pagamento de comissões.');
     }
   },
 );
@@ -2188,24 +2844,47 @@ erpRouter.post(
 );
 
 // ============================================================
-// INTEGRATED ORDER CREATION HELPER (STORE + ERP + QUOTES)
+// INTEGRATED ORDER CREATION HELPER (STORE + ERP + QUOTES + MARKETPLACES)
 // ============================================================
 async function createIntegratedOrder(params: {
   tenantId: number;
   source: 'store' | 'erp' | 'quote';
+  salesChannel?: string;
+  externalOrderId?: string;
+  priority?: string;
   customerId: number | null;
   customerName: string;
   customerEmail: string;
-  items: { productId: number; quantity: number; unitPrice?: number; customization?: any }[];
+  sellerId?: number | null;
+  commissionRate?: number | null;
+  items: {
+    productId?: number | null;
+    productName?: string;
+    sku?: string;
+    productType?: string;
+    quantity: number;
+    unitPrice?: number;
+    unitCost?: number;
+    customization?: any;
+  }[];
   discount?: number;
   freight?: number;
+  marketplaceFee?: number;
   couponCode?: string;
   paymentMethod?: string;
+  paymentConditions?: string;
   installments?: number;
   shippingAddress?: any;
+  shippingMethod?: string;
+  carrier?: string;
+  trackingCode?: string;
+  shippingDeadline?: string;
+  estimatedDelivery?: string;
+  invoiceNumber?: string;
   artInstructions?: string;
   artFileUrl?: string;
   notes?: string;
+  internalNotes?: string;
   idempotencyKey?: string;
   actorEmail: string;
 }) {
@@ -2236,10 +2915,11 @@ async function createIntegratedOrder(params: {
   const taxRate = company?.defaultTaxRate ?? 6;
 
   let subtotal = 0;
+  let itemsCostTotal = 0;
   const resolvedItems: any[] = [];
 
   for (const item of params.items) {
-    const prod = prodById.get(Number(item.productId));
+    const prod = item.productId ? prodById.get(Number(item.productId)) : undefined;
     const qty = Math.max(1, Number(item.quantity || 1));
     const unitPrice =
       item.unitPrice !== undefined
@@ -2247,9 +2927,10 @@ async function createIntegratedOrder(params: {
         : prod
           ? Number(prod.promoPrice ?? prod.salePrice)
           : 0;
-    const unitCost = prod ? Number(prod.cost) : 0;
+    const unitCost = prod ? Number(prod.cost) : Number(item.unitCost ?? 0);
     const totalPrice = Number((qty * unitPrice).toFixed(2));
     subtotal += totalPrice;
+    itemsCostTotal += qty * unitCost;
 
     // Validate stock for physical products
     if (prod && prod.productType === 'physical' && prod.stockQty - prod.reservedQty < qty) {
@@ -2258,9 +2939,9 @@ async function createIntegratedOrder(params: {
 
     resolvedItems.push({
       productId: prod?.id ?? null,
-      productName: prod?.name ?? 'Item personalizado',
-      productType: prod?.productType ?? 'physical',
-      sku: prod?.sku ?? '',
+      productName: prod?.name ?? String(item.productName || 'Item personalizado').trim(),
+      productType: prod?.productType ?? String(item.productType || 'physical'),
+      sku: prod?.sku ?? String(item.sku || '').trim(),
       imageUrl: prod?.imageUrl ?? '',
       quantity: qty,
       unitPrice,
@@ -2272,12 +2953,62 @@ async function createIntegratedOrder(params: {
     });
   }
 
-  const discount = Number(params.discount ?? 0);
-  const freight = Number(params.freight ?? 0);
-  const taxAmount = Number((((subtotal - discount) * taxRate) / 100).toFixed(2));
+  const discount = Math.max(0, Number(params.discount ?? 0));
+  const freight = Math.max(0, Number(params.freight ?? 0));
+  const marketplaceFee = Math.max(0, Number(params.marketplaceFee ?? 0));
+  const taxAmount = Number((Math.max(0, subtotal - discount) * taxRate / 100).toFixed(2));
   const total = Math.max(0, Number((subtotal - discount + freight).toFixed(2)));
   const maxProdDays = Math.max(...resolvedItems.map((i) => i.productionDays || 0), 0);
-  const estDate = new Date(Date.now() + (maxProdDays + 3) * 86400000).toISOString().slice(0, 10);
+  const estDate =
+    params.estimatedDelivery ||
+    new Date(Date.now() + (maxProdDays + 3) * 86400000).toISOString().slice(0, 10);
+  const shipDeadline =
+    params.shippingDeadline ||
+    new Date(Date.now() + Math.max(1, maxProdDays) * 86400000).toISOString().slice(0, 10);
+
+  // Resolve seller & commission calculation
+  let sellerId: number | null = params.sellerId ? Number(params.sellerId) : null;
+  let sellerName = '';
+  let sellerBase = 'net_products';
+  let resolvedCommissionRate = params.commissionRate !== undefined && params.commissionRate !== null
+    ? Number(params.commissionRate)
+    : 0;
+
+  if (sellerId) {
+    const [foundSeller] = await db
+      .select()
+      .from(sellers)
+      .where(and(eq(sellers.id, sellerId), eq(sellers.tenantId, tenantId)))
+      .limit(1);
+    if (foundSeller) {
+      sellerName = foundSeller.name;
+      sellerBase = foundSeller.commissionBase || 'net_products';
+      if (params.commissionRate === undefined || params.commissionRate === null) {
+        resolvedCommissionRate = Number(foundSeller.defaultCommissionRate || 0);
+      }
+    } else {
+      sellerId = null;
+    }
+  }
+
+  const comm = sellerId
+    ? computeOrderCommissionValues({
+        subtotal,
+        discount,
+        total,
+        itemsCostTotal,
+        commissionRate: resolvedCommissionRate,
+        commissionBase: sellerBase,
+      })
+    : { commissionRate: 0, commissionBaseAmount: 0, commissionAmount: 0 };
+
+  const salesChannel =
+    String(params.salesChannel || '').trim() ||
+    (params.source === 'store'
+      ? 'Loja Virtual'
+      : params.source === 'quote'
+        ? 'Orçamento'
+        : 'ERP / Direto');
 
   const orderNumber = `PED-${new Date().getFullYear()}-${String(Date.now()).slice(-5)}`;
   const paymentRef = `PAY-${String(Date.now()).slice(-7)}`;
@@ -2288,12 +3019,22 @@ async function createIntegratedOrder(params: {
       tenantId,
       orderNumber,
       source: params.source,
+      salesChannel,
+      externalOrderId: String(params.externalOrderId ?? '').trim(),
+      priority: ['normal', 'urgent', 'vip'].includes(String(params.priority)) ? String(params.priority) : 'normal',
       customerId: params.customerId,
       customerName: params.customerName,
       customerEmail: params.customerEmail,
+      sellerId,
+      sellerName,
+      commissionRate: comm.commissionRate,
+      commissionBaseAmount: comm.commissionBaseAmount,
+      commissionAmount: comm.commissionAmount,
+      commissionStatus: sellerId ? 'pending' : 'cancelled',
       status: 'Aguardando pagamento',
       paymentStatus: 'pending',
       paymentMethod: params.paymentMethod ?? 'PIX',
+      paymentConditions: String(params.paymentConditions ?? '').trim(),
       installments: Math.max(1, Number(params.installments ?? 1)),
       paymentReference: paymentRef,
       idempotencyKey: params.idempotencyKey ?? null,
@@ -2301,20 +3042,36 @@ async function createIntegratedOrder(params: {
       discount,
       taxAmount,
       freight,
+      marketplaceFee,
       total,
       couponCode: params.couponCode ?? '',
       shippingAddressJson: JSON.stringify(params.shippingAddress ?? {}),
+      shippingMethod: String(params.shippingMethod ?? 'Transportadora').trim(),
+      carrier: String(params.carrier ?? '').trim(),
+      trackingCode: String(params.trackingCode ?? '').trim(),
+      shippingDeadline: shipDeadline,
       estimatedDelivery: estDate,
+      invoiceNumber: String(params.invoiceNumber ?? '').trim(),
       artInstructions: params.artInstructions ?? '',
       artFileUrl: params.artFileUrl ?? '',
+      checklistJson: JSON.stringify({
+        paymentVerified: false,
+        artApproved: false,
+        separated: false,
+        packed: false,
+        invoiced: Boolean(params.invoiceNumber),
+        shipped: false,
+        delivered: false,
+      }),
       timelineJson: JSON.stringify([
         {
-          status: 'Compra realizada',
+          status: 'Pedido criado',
           date: new Date().toISOString().slice(0, 10),
-          note: `Pedido registrado via ${params.source === 'store' ? 'Loja Virtual' : params.source === 'quote' ? 'Conversão de Orçamento' : 'ERP Administrativo'}`,
+          note: `Pedido registrado via ${salesChannel}${sellerName ? ` · Vendedor: ${sellerName}` : ''}`,
         },
       ]),
       notes: params.notes ?? '',
+      internalNotes: params.internalNotes ?? '',
     })
     .returning();
 
@@ -2400,13 +3157,14 @@ async function createIntegratedOrder(params: {
     await db.insert(financialTransactions).values({
       tenantId,
       type: 'receivable',
-      category: params.source === 'store' ? 'Vendas Loja Virtual' : 'Vendas ERP',
+      category: params.source === 'store' ? 'Vendas Loja Virtual' : `Vendas ${salesChannel}`,
       costCenter: 'Comercial',
       expenseNature: 'variavel',
       description: `Pedido ${orderNumber}${inst > 1 ? ` (${n}/${inst})` : ''} — ${params.customerName}`,
       amount: instAmount,
       paidAmount: 0,
       dueDate: due,
+      competenceMonth: due.slice(0, 7),
       status: 'pending',
       paymentMethod: params.paymentMethod ?? 'PIX',
       installmentNumber: n,
@@ -2421,7 +3179,7 @@ async function createIntegratedOrder(params: {
 }
 
 // ============================================================
-// 11. ORDERS & IDEMPOTENT PAYMENT CONFIRMATION
+// 11. ORDERS & IDEMPOTENT PAYMENT CONFIRMATION (OMNICHANNEL COMMAND CENTER)
 // ============================================================
 erpRouter.get(
   '/orders',
@@ -2430,17 +3188,27 @@ erpRouter.get(
   async (req: AuthRequest, res) => {
     try {
       const tenantId = req.tenantId!;
-      const allOrders = await db
-        .select()
-        .from(orders)
-        .where(eq(orders.tenantId, tenantId))
-        .orderBy(desc(orders.createdAt));
+      const [allOrders, allItems, allCustomers] = await Promise.all([
+        db
+          .select()
+          .from(orders)
+          .where(eq(orders.tenantId, tenantId))
+          .orderBy(desc(orders.createdAt)),
+        db.select().from(orderItems).where(eq(orderItems.tenantId, tenantId)),
+        db
+          .select({
+            id: customers.id,
+            whatsapp: customers.whatsapp,
+            phone: customers.phone,
+            document: customers.document,
+            city: customers.city,
+            state: customers.state,
+          })
+          .from(customers)
+          .where(eq(customers.tenantId, tenantId)),
+      ]);
 
-      const allItems = await db
-        .select()
-        .from(orderItems)
-        .where(eq(orderItems.tenantId, tenantId));
-
+      const custById = new Map(allCustomers.map((c) => [c.id, c]));
       const itemsByOrder = new Map<number, typeof allItems>();
       for (const item of allItems) {
         const list = itemsByOrder.get(item.orderId) ?? [];
@@ -2449,10 +3217,31 @@ erpRouter.get(
       }
 
       res.json({
-        orders: allOrders.map((o) => ({
-          ...o,
-          items: itemsByOrder.get(o.id) ?? [],
-        })),
+        orders: allOrders.map((o) => {
+          const oItems = itemsByOrder.get(o.id) ?? [];
+          const itemsCostTotal = roundMoney(
+            oItems.reduce((acc, it) => acc + Number(it.unitCost || 0) * Number(it.quantity || 1), 0),
+          );
+          const estimatedNetProfit = roundMoney(
+            Number(o.total || 0) -
+              itemsCostTotal -
+              Number(o.taxAmount || 0) -
+              Number(o.marketplaceFee || 0) -
+              Number(o.commissionAmount || 0),
+          );
+          const cust = o.customerId ? custById.get(o.customerId) : undefined;
+          return {
+            ...o,
+            items: oItems,
+            customerWhatsapp: cust?.whatsapp ?? '',
+            customerPhone: cust?.phone ?? '',
+            customerDocument: cust?.document ?? '',
+            customerCity: cust?.city ?? '',
+            customerState: cust?.state ?? '',
+            itemsCostTotal,
+            estimatedNetProfit,
+          };
+        }),
       });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao listar pedidos de venda.');
@@ -2465,6 +3254,7 @@ erpRouter.post('/orders', requireAuth, async (req: AuthRequest, res) => {
     const tenantId = req.tenantId!;
     const dbUser = req.dbUser!;
     const b = req.body;
+    const isStaffOrder = b.source === 'erp' && dbUser.role !== 'cliente';
 
     if (!Array.isArray(b.items) || b.items.length === 0) {
       res.status(400).json({ error: 'O pedido precisa ter pelo menos 1 item.' });
@@ -2474,9 +3264,10 @@ erpRouter.post('/orders', requireAuth, async (req: AuthRequest, res) => {
     let customerId: number | null = b.customerId ? Number(b.customerId) : null;
     let customerName = String(b.customerName ?? dbUser.name ?? dbUser.email);
     let customerEmail = String(b.customerEmail ?? dbUser.email);
+    let inheritedSellerId: number | null = null;
 
     // If customer role or storefront checkout, automatically bind to logged-in user's customer profile
-    if (b.source === 'store' || dbUser.role === 'cliente') {
+    if (!isStaffOrder) {
       const [linkedCustomer] = await db
         .select()
         .from(customers)
@@ -2486,6 +3277,7 @@ erpRouter.post('/orders', requireAuth, async (req: AuthRequest, res) => {
         customerId = linkedCustomer.id;
         customerName = linkedCustomer.name || customerName;
         customerEmail = linkedCustomer.email || customerEmail;
+        inheritedSellerId = linkedCustomer.sellerId ?? null;
       } else {
         const [newCust] = await db
           .insert(customers)
@@ -2496,6 +3288,7 @@ erpRouter.post('/orders', requireAuth, async (req: AuthRequest, res) => {
             name: customerName,
             email: customerEmail,
             customerGroup: 'Loja Virtual',
+            originChannel: 'Loja Virtual',
             status: 'active',
           })
           .returning();
@@ -2510,6 +3303,7 @@ erpRouter.post('/orders', requireAuth, async (req: AuthRequest, res) => {
       if (found) {
         customerName = found.name;
         customerEmail = found.email;
+        inheritedSellerId = found.sellerId ?? null;
       }
     }
 
@@ -2529,29 +3323,52 @@ erpRouter.post('/orders', requireAuth, async (req: AuthRequest, res) => {
       const evaluated = evaluateTenantCoupon(tenantCompany?.websiteConfigJson, couponCode, rawSubtotal);
       if (evaluated.valid) {
         discount = evaluated.discount;
-      } else if (b.source === 'store' || dbUser.role === 'cliente') {
+      } else if (!isStaffOrder) {
         discount = 0;
       }
-    } else if (b.source === 'store' || dbUser.role === 'cliente') {
+    } else if (!isStaffOrder) {
       discount = 0;
     }
 
+    const effectiveSellerId = isStaffOrder
+      ? b.sellerId
+        ? Number(b.sellerId)
+        : inheritedSellerId
+      : inheritedSellerId;
+
     const createdOrder = await createIntegratedOrder({
       tenantId,
-      source: b.source === 'erp' && dbUser.role !== 'cliente' ? 'erp' : 'store',
+      source: isStaffOrder ? 'erp' : 'store',
+      salesChannel: isStaffOrder ? String(b.salesChannel ?? 'ERP / Direto') : 'Loja Virtual',
+      externalOrderId: isStaffOrder ? String(b.externalOrderId ?? '') : '',
+      priority: isStaffOrder ? String(b.priority ?? 'normal') : 'normal',
       customerId,
       customerName,
       customerEmail,
+      sellerId: effectiveSellerId,
+      commissionRate:
+        isStaffOrder && b.commissionRate !== undefined && b.commissionRate !== ''
+          ? Number(b.commissionRate)
+          : null,
       items: b.items,
       discount,
       freight: Number(b.freight ?? 0),
+      marketplaceFee: isStaffOrder ? Number(b.marketplaceFee ?? 0) : 0,
       couponCode,
       paymentMethod: String(b.paymentMethod ?? 'PIX'),
+      paymentConditions: isStaffOrder ? String(b.paymentConditions ?? '') : '',
       installments: Number(b.installments ?? 1),
       shippingAddress: b.shippingAddress ?? {},
+      shippingMethod: isStaffOrder ? String(b.shippingMethod ?? 'Transportadora') : 'Transportadora',
+      carrier: isStaffOrder ? String(b.carrier ?? '') : '',
+      trackingCode: isStaffOrder ? String(b.trackingCode ?? '') : '',
+      shippingDeadline: isStaffOrder && b.shippingDeadline ? String(b.shippingDeadline) : undefined,
+      estimatedDelivery: isStaffOrder && b.estimatedDelivery ? String(b.estimatedDelivery) : undefined,
+      invoiceNumber: isStaffOrder ? String(b.invoiceNumber ?? '') : '',
       artInstructions: String(b.artInstructions ?? ''),
       artFileUrl: String(b.artFileUrl ?? ''),
       notes: String(b.notes ?? ''),
+      internalNotes: isStaffOrder ? String(b.internalNotes ?? '') : '',
       idempotencyKey: b.idempotencyKey ? String(b.idempotencyKey) : undefined,
       actorEmail: dbUser.email,
     });
@@ -2560,6 +3377,9 @@ erpRouter.post('/orders', requireAuth, async (req: AuthRequest, res) => {
       orderNumber: createdOrder.orderNumber,
       total: createdOrder.total,
       source: createdOrder.source,
+      salesChannel: createdOrder.salesChannel,
+      sellerId: createdOrder.sellerId,
+      commissionAmount: createdOrder.commissionAmount,
     });
 
     res.status(201).json({ order: createdOrder });
@@ -2753,7 +3573,7 @@ erpRouter.post('/orders/:id/confirm-payment', requireAuth, async (req: AuthReque
 erpRouter.patch(
   '/orders/:id',
   requireAuth,
-  requireRole(['admin', 'comercial', 'producao', 'estoque']),
+  requireRole(['admin', 'comercial', 'financeiro', 'producao', 'estoque']),
   async (req: AuthRequest, res) => {
     try {
       const tenantId = req.tenantId!;
@@ -2775,35 +3595,246 @@ erpRouter.patch(
         timeline.push({
           status: String(b.status),
           date: new Date().toISOString().slice(0, 10),
-          note: String(b.statusNote || `Status atualizado por ${req.dbUser?.email}`),
+          note: String(b.statusNote || `Status atualizado por ${req.dbUser?.name || req.dbUser?.email}`),
         });
       }
+      if (b.trackingCode && b.trackingCode !== existing.trackingCode) {
+        timeline.push({
+          status: 'Rastreio informado',
+          date: new Date().toISOString().slice(0, 10),
+          note: `${b.carrier || existing.carrier || 'Transportadora'} · Código ${String(b.trackingCode)}`,
+        });
+      }
+      if (b.invoiceNumber && b.invoiceNumber !== existing.invoiceNumber) {
+        timeline.push({
+          status: 'NF-e registrada',
+          date: new Date().toISOString().slice(0, 10),
+          note: `Nota Fiscal nº ${String(b.invoiceNumber)}`,
+        });
+      }
+
+      // Seller & commission recalculation if sellerId or commissionRate changed
+      let sellerId = existing.sellerId;
+      let sellerName = existing.sellerName;
+      let commissionRate = Number(existing.commissionRate || 0);
+      let commissionBaseAmount = Number(existing.commissionBaseAmount || 0);
+      let commissionAmount = Number(existing.commissionAmount || 0);
+      let commissionStatus = existing.commissionStatus || 'pending';
+
+      const sellerChanged = b.sellerId !== undefined;
+      const rateChanged = b.commissionRate !== undefined;
+
+      if (sellerChanged || rateChanged) {
+        sellerId = sellerChanged ? (b.sellerId ? Number(b.sellerId) : null) : existing.sellerId;
+        let sellerBase = 'net_products';
+        if (sellerId) {
+          const [foundSeller] = await db
+            .select()
+            .from(sellers)
+            .where(and(eq(sellers.id, sellerId), eq(sellers.tenantId, tenantId)))
+            .limit(1);
+          if (foundSeller) {
+            sellerName = foundSeller.name;
+            sellerBase = foundSeller.commissionBase || 'net_products';
+            commissionRate = rateChanged
+              ? Number(b.commissionRate)
+              : sellerChanged && sellerId !== existing.sellerId
+                ? Number(foundSeller.defaultCommissionRate || 0)
+                : Number(existing.commissionRate || foundSeller.defaultCommissionRate || 0);
+          } else {
+            sellerId = null;
+            sellerName = '';
+            commissionRate = 0;
+          }
+        } else {
+          sellerName = '';
+          commissionRate = 0;
+        }
+
+        if (sellerId) {
+          const oItems = await db
+            .select()
+            .from(orderItems)
+            .where(and(eq(orderItems.orderId, existing.id), eq(orderItems.tenantId, tenantId)));
+          const itemsCostTotal = oItems.reduce(
+            (acc, it) => acc + Number(it.unitCost || 0) * Number(it.quantity || 1),
+            0,
+          );
+          const comm = computeOrderCommissionValues({
+            subtotal: Number(existing.subtotal || 0),
+            discount: Number(existing.discount || 0),
+            total: Number(existing.total || 0),
+            itemsCostTotal,
+            commissionRate,
+            commissionBase: sellerBase,
+          });
+          commissionRate = comm.commissionRate;
+          commissionBaseAmount = comm.commissionBaseAmount;
+          commissionAmount = comm.commissionAmount;
+          if (commissionStatus === 'cancelled') commissionStatus = 'pending';
+        } else {
+          commissionBaseAmount = 0;
+          commissionAmount = 0;
+          commissionStatus = 'cancelled';
+        }
+      }
+
+      if (
+        b.commissionStatus &&
+        ['pending', 'approved', 'cancelled'].includes(String(b.commissionStatus)) &&
+        existing.commissionStatus !== 'paid'
+      ) {
+        commissionStatus = String(b.commissionStatus);
+      }
+
+      const nextStatus = b.status ? String(b.status) : existing.status;
+      if (nextStatus === 'Cancelado' && existing.commissionStatus !== 'paid') {
+        commissionStatus = 'cancelled';
+      }
+
+      const checklistJson =
+        b.checklist !== undefined
+          ? JSON.stringify(b.checklist)
+          : b.checklistJson !== undefined
+            ? String(b.checklistJson)
+            : existing.checklistJson;
+
+      const dispatchedAt =
+        nextStatus === 'Enviado' && !existing.dispatchedAt ? new Date() : existing.dispatchedAt;
+      const deliveredAt =
+        (nextStatus === 'Entregue' || nextStatus === 'Concluído') && !existing.deliveredAt
+          ? new Date()
+          : existing.deliveredAt;
 
       const [updated] = await db
         .update(orders)
         .set({
-          status: b.status ? String(b.status) : existing.status,
-          trackingCode: b.trackingCode !== undefined ? String(b.trackingCode) : existing.trackingCode,
-          carrier: b.carrier !== undefined ? String(b.carrier) : existing.carrier,
+          status: nextStatus,
+          salesChannel: b.salesChannel !== undefined ? String(b.salesChannel) : existing.salesChannel,
+          externalOrderId:
+            b.externalOrderId !== undefined ? String(b.externalOrderId).trim() : existing.externalOrderId,
+          priority:
+            b.priority && ['normal', 'urgent', 'vip'].includes(String(b.priority))
+              ? String(b.priority)
+              : existing.priority,
+          sellerId,
+          sellerName,
+          commissionRate,
+          commissionBaseAmount,
+          commissionAmount,
+          commissionStatus,
+          marketplaceFee:
+            b.marketplaceFee !== undefined
+              ? Math.max(0, Number(b.marketplaceFee))
+              : existing.marketplaceFee,
+          paymentConditions:
+            b.paymentConditions !== undefined ? String(b.paymentConditions) : existing.paymentConditions,
+          shippingMethod:
+            b.shippingMethod !== undefined ? String(b.shippingMethod) : existing.shippingMethod,
+          trackingCode: b.trackingCode !== undefined ? String(b.trackingCode).trim() : existing.trackingCode,
+          carrier: b.carrier !== undefined ? String(b.carrier).trim() : existing.carrier,
+          shippingDeadline:
+            b.shippingDeadline !== undefined ? String(b.shippingDeadline) : existing.shippingDeadline,
           estimatedDelivery:
             b.estimatedDelivery !== undefined ? String(b.estimatedDelivery) : existing.estimatedDelivery,
+          dispatchedAt,
+          deliveredAt,
+          invoiceNumber:
+            b.invoiceNumber !== undefined ? String(b.invoiceNumber).trim() : existing.invoiceNumber,
+          invoiceKey: b.invoiceKey !== undefined ? String(b.invoiceKey).trim() : existing.invoiceKey,
           artPreviewUrl:
             b.artPreviewUrl !== undefined
               ? b.artPreviewUrl
                 ? sanitizeBrandImageUrl(b.artPreviewUrl, true)
                 : ''
               : existing.artPreviewUrl,
+          checklistJson,
           notes: b.notes !== undefined ? String(b.notes) : existing.notes,
+          internalNotes:
+            b.internalNotes !== undefined ? String(b.internalNotes) : existing.internalNotes,
+          cancellationReason:
+            b.cancellationReason !== undefined
+              ? String(b.cancellationReason)
+              : existing.cancellationReason,
           timelineJson: JSON.stringify(timeline),
           updatedAt: new Date(),
         })
         .where(eq(orders.id, id))
         .returning();
 
-      await logAudit(req, 'UPDATE_ORDER', 'orders', id, { status: updated.status, trackingCode: updated.trackingCode });
+      await logAudit(req, 'UPDATE_ORDER', 'orders', id, {
+        status: updated.status,
+        trackingCode: updated.trackingCode,
+        sellerId: updated.sellerId,
+        invoiceNumber: updated.invoiceNumber,
+      });
       res.json({ order: updated });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao atualizar pedido.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/orders/bulk-status',
+  requireAuth,
+  requireRole(['admin', 'comercial', 'producao', 'estoque']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const orderIds: number[] = Array.isArray(req.body.orderIds)
+        ? req.body.orderIds.map((n: any) => Number(n)).filter((n: number) => Number.isFinite(n) && n > 0)
+        : [];
+      const nextStatus = String(req.body.status || '').trim();
+      const note = String(req.body.note || '').trim();
+
+      if (orderIds.length === 0 || !nextStatus) {
+        res.status(400).json({ error: 'Selecione ao menos um pedido e um status válido.' });
+        return;
+      }
+
+      const targets = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.tenantId, tenantId), inArray(orders.id, orderIds)));
+
+      const today = new Date().toISOString().slice(0, 10);
+      for (const o of targets) {
+        const timeline = safeParseJson<any[]>(o.timelineJson, []);
+        if (o.status !== nextStatus) {
+          timeline.push({
+            status: nextStatus,
+            date: today,
+            note: note || `Atualização em lote por ${req.dbUser?.name || req.dbUser?.email}`,
+          });
+        }
+        await db
+          .update(orders)
+          .set({
+            status: nextStatus,
+            dispatchedAt: nextStatus === 'Enviado' && !o.dispatchedAt ? new Date() : o.dispatchedAt,
+            deliveredAt:
+              (nextStatus === 'Entregue' || nextStatus === 'Concluído') && !o.deliveredAt
+                ? new Date()
+                : o.deliveredAt,
+            commissionStatus:
+              nextStatus === 'Cancelado' && o.commissionStatus !== 'paid'
+                ? 'cancelled'
+                : o.commissionStatus,
+            timelineJson: JSON.stringify(timeline),
+            updatedAt: new Date(),
+          })
+          .where(eq(orders.id, o.id));
+      }
+
+      await logAudit(req, 'BULK_UPDATE_ORDER_STATUS', 'orders', orderIds.join(','), {
+        nextStatus,
+        count: targets.length,
+      });
+
+      res.json({ updatedCount: targets.length });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar pedidos em lote.');
     }
   },
 );
@@ -6352,6 +7383,7 @@ async function buildFullTenantBackup(tenantId: number) {
     prices,
     bAccounts,
     fPeople,
+    sells,
   ] = await Promise.all([
     db.select().from(companies).where(eq(companies.id, tenantId)),
     db.select().from(users).where(eq(users.tenantId, tenantId)),
@@ -6369,6 +7401,7 @@ async function buildFullTenantBackup(tenantId: number) {
     db.select().from(priceTables).where(eq(priceTables.tenantId, tenantId)),
     db.select().from(bankAccounts).where(eq(bankAccounts.tenantId, tenantId)),
     db.select().from(financialPeople).where(eq(financialPeople.tenantId, tenantId)),
+    db.select().from(sellers).where(eq(sellers.tenantId, tenantId)),
   ]);
 
   const tenantOrderIds = ords.map((o) => o.id);
@@ -6378,13 +7411,14 @@ async function buildFullTenantBackup(tenantId: number) {
       : [];
 
   return {
-    version: '2.1',
+    version: '2.2',
     exportedAt: new Date().toISOString(),
     tenantId,
     company: comp[0] || null,
     users: usr.map(sanitizeUser),
     categories: cats,
     suppliers: supps,
+    sellers: sells,
     rawMaterials: raws,
     priceTables: prices,
     products: prods,

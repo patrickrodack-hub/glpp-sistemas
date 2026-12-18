@@ -79,8 +79,8 @@ export const priceTables = pgTable('price_tables', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
-// 4. Clientes (Integrado ERP + Loja Virtual)
-export const customers = pgTable('customers', {
+// 3B. Vendedores e Representantes Comerciais (Metas & Comissões)
+export const sellers = pgTable('sellers', {
   id: serial('id').primaryKey(),
   tenantId: integer('tenant_id')
     .references(() => companies.id)
@@ -89,20 +89,63 @@ export const customers = pgTable('customers', {
   code: text('code').notNull(),
   name: text('name').notNull(),
   document: text('document').notNull().default(''), // CPF ou CNPJ
+  email: text('email').notNull().default(''),
+  phone: text('phone').notNull().default(''),
+  whatsapp: text('whatsapp').notNull().default(''),
+  roleTitle: text('role_title').notNull().default('Vendedor Interno'),
+  team: text('team').notNull().default('Comercial'),
+  defaultCommissionRate: doublePrecision('default_commission_rate').notNull().default(5),
+  commissionBase: text('commission_base').notNull().default('net_products'), // net_products | order_total | gross_profit
+  monthlyGoal: doublePrecision('monthly_goal').notNull().default(20000),
+  pixKey: text('pix_key').notNull().default(''),
+  bankInfo: text('bank_info').notNull().default(''),
+  hireDate: text('hire_date').notNull().default(''),
+  status: text('status').notNull().default('active'), // active | inactive
+  notes: text('notes').notNull().default(''),
+  isDemo: boolean('is_demo').notNull().default(false),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// 4. Clientes (CRM Profissional B2B/B2C Integrado ERP + Loja Virtual)
+export const customers = pgTable('customers', {
+  id: serial('id').primaryKey(),
+  tenantId: integer('tenant_id')
+    .references(() => companies.id)
+    .notNull(),
+  userId: integer('user_id').references(() => users.id),
+  code: text('code').notNull(),
+  personType: text('person_type').notNull().default('PF'), // PF | PJ
+  name: text('name').notNull(), // Nome Completo ou Razão Social
+  tradeName: text('trade_name').notNull().default(''), // Nome Fantasia (PJ)
+  document: text('document').notNull().default(''), // CPF ou CNPJ
+  stateRegistration: text('state_registration').notNull().default(''), // RG ou Inscrição Estadual
+  municipalRegistration: text('municipal_registration').notNull().default(''),
+  birthOrFoundationDate: text('birth_or_foundation_date').notNull().default(''),
+  contactPerson: text('contact_person').notNull().default(''),
   phone: text('phone').notNull().default(''),
   whatsapp: text('whatsapp').notNull().default(''),
   email: text('email').notNull().default(''),
+  billingEmail: text('billing_email').notNull().default(''),
+  website: text('website').notNull().default(''),
   address: text('address').notNull().default(''),
+  addressNumber: text('address_number').notNull().default(''),
+  complement: text('complement').notNull().default(''),
+  neighborhood: text('neighborhood').notNull().default(''),
   cep: text('cep').notNull().default(''),
   city: text('city').notNull().default(''),
   state: text('state').notNull().default(''),
   customerGroup: text('customer_group').notNull().default('Varejo'),
+  segment: text('segment').notNull().default(''),
+  originChannel: text('origin_channel').notNull().default('Loja Virtual'),
+  sellerId: integer('seller_id').references(() => sellers.id, { onDelete: 'set null' }),
   priceTableId: integer('price_table_id').references(() => priceTables.id),
   creditLimit: doublePrecision('credit_limit').notNull().default(0),
+  defaultPaymentMethod: text('default_payment_method').notNull().default('PIX'),
   paymentTerms: text('payment_terms').notNull().default('À vista / PIX'),
   authorizedDiscount: doublePrecision('authorized_discount').notNull().default(0),
   financialBalance: doublePrecision('financial_balance').notNull().default(0),
   status: text('status').notNull().default('active'), // active | inactive | blocked
+  tagsJson: text('tags_json').notNull().default('[]'),
   favoritesJson: text('favorites_json').notNull().default('[]'),
   addressesJson: text('addresses_json').notNull().default('[]'),
   notes: text('notes').notNull().default(''),
@@ -298,7 +341,7 @@ export const quotes = pgTable('quotes', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
-// 13. Pedidos de Venda (Unificado ERP + Loja Virtual)
+// 13. Pedidos de Venda (Central Omnichannel ERP + Loja Virtual + Marketplaces + Comissões)
 export const orders = pgTable('orders', {
   id: serial('id').primaryKey(),
   tenantId: integer('tenant_id')
@@ -306,12 +349,23 @@ export const orders = pgTable('orders', {
     .notNull(),
   orderNumber: text('order_number').notNull(),
   source: text('source').notNull().default('store'), // store | erp | quote
+  salesChannel: text('sales_channel').notNull().default('Loja Virtual'), // Loja Virtual | ERP / Direto | WhatsApp | Balcão / PDV | Mercado Livre | Shopee | Amazon | Instagram | Representante
+  externalOrderId: text('external_order_id').notNull().default(''),
+  priority: text('priority').notNull().default('normal'), // normal | urgent | vip
   customerId: integer('customer_id').references(() => customers.id),
   customerName: text('customer_name').notNull().default(''),
   customerEmail: text('customer_email').notNull().default(''),
+  sellerId: integer('seller_id').references(() => sellers.id, { onDelete: 'set null' }),
+  sellerName: text('seller_name').notNull().default(''),
+  commissionRate: doublePrecision('commission_rate').notNull().default(0),
+  commissionBaseAmount: doublePrecision('commission_base_amount').notNull().default(0),
+  commissionAmount: doublePrecision('commission_amount').notNull().default(0),
+  commissionStatus: text('commission_status').notNull().default('pending'), // pending | approved | paid | cancelled
+  commissionPaidAt: text('commission_paid_at'),
   status: text('status').notNull().default('Aguardando pagamento'),
   paymentStatus: text('payment_status').notNull().default('pending'), // pending | confirmed | failed | refunded
   paymentMethod: text('payment_method').notNull().default('PIX'), // PIX | Cartão de Crédito | Cartão de Débito | Boleto
+  paymentConditions: text('payment_conditions').notNull().default(''),
   installments: integer('installments').notNull().default(1),
   paymentReference: text('payment_reference').notNull().default(''),
   idempotencyKey: text('idempotency_key').unique(),
@@ -319,19 +373,29 @@ export const orders = pgTable('orders', {
   discount: doublePrecision('discount').notNull().default(0),
   taxAmount: doublePrecision('tax_amount').notNull().default(0),
   freight: doublePrecision('freight').notNull().default(0),
+  marketplaceFee: doublePrecision('marketplace_fee').notNull().default(0),
   total: doublePrecision('total').notNull().default(0),
   couponCode: text('coupon_code').notNull().default(''),
   shippingAddressJson: text('shipping_address_json').notNull().default('{}'),
+  shippingMethod: text('shipping_method').notNull().default('Transportadora'),
   trackingCode: text('tracking_code').notNull().default(''),
   carrier: text('carrier').notNull().default(''),
+  shippingDeadline: text('shipping_deadline').notNull().default(''),
   estimatedDelivery: text('estimated_delivery').notNull().default(''),
+  dispatchedAt: timestamp('dispatched_at'),
+  deliveredAt: timestamp('delivered_at'),
+  invoiceNumber: text('invoice_number').notNull().default(''),
+  invoiceKey: text('invoice_key').notNull().default(''),
   artInstructions: text('art_instructions').notNull().default(''),
   artFileUrl: text('art_file_url').notNull().default(''),
   artPreviewUrl: text('art_preview_url').notNull().default(''),
   artApproved: boolean('art_approved').notNull().default(false),
   artApprovedAt: timestamp('art_approved_at'),
+  checklistJson: text('checklist_json').notNull().default('{}'),
   timelineJson: text('timeline_json').notNull().default('[]'),
   notes: text('notes').notNull().default(''),
+  internalNotes: text('internal_notes').notNull().default(''),
+  cancellationReason: text('cancellation_reason').notNull().default(''),
   isDemo: boolean('is_demo').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow(),
   updatedAt: timestamp('updated_at').defaultNow(),

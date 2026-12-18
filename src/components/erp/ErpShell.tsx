@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Award,
   Boxes,
   Building2,
   Calculator,
@@ -59,6 +60,7 @@ import { PWAInstallButton } from '../PWAInstall.tsx';
 import { OutlookInboxModule } from './OutlookInboxModule.tsx';
 import { WebsiteBuilderModule } from './WebsiteBuilderModule.tsx';
 import { BackupModule } from './BackupModule.tsx';
+import { SellersAndCommissionsModule } from './SellersAndCommissionsModule.tsx';
 import { ErpGlobalSearchButton, ErpNotificationBell } from './ErpCommandAndNotifications.tsx';
 import { apiFetch } from '../../lib/api.ts';
 
@@ -86,6 +88,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', group: 'Principal', icon: LayoutDashboard, roles: ['super_admin', 'admin', 'financeiro', 'comercial', 'estoque', 'producao'] },
   { id: 'messages', label: 'Caixa de Mensagens', group: 'Comercial', icon: Mail, roles: ['super_admin', 'admin', 'comercial', 'producao'] },
   { id: 'orders', label: 'Pedidos de Venda', group: 'Comercial', icon: ShoppingBag, roles: ['super_admin', 'admin', 'comercial', 'financeiro', 'producao', 'estoque'] },
+  { id: 'sellers', label: 'Vendedores & Comissões', group: 'Comercial', icon: Award, roles: ['super_admin', 'admin', 'comercial', 'financeiro'] },
   { id: 'quotes', label: 'Orçamentos', group: 'Comercial', icon: FileText, roles: ['super_admin', 'admin', 'comercial'] },
   { id: 'customers', label: 'Clientes', group: 'Comercial', icon: Users, roles: ['super_admin', 'admin', 'comercial', 'financeiro'] },
   { id: 'products', label: 'Produtos & Kits', group: 'Catálogo & Estoque', icon: Package, roles: ['super_admin', 'admin', 'estoque', 'comercial'] },
@@ -220,6 +223,8 @@ export const ErpShell: React.FC<ErpShellProps> = ({
         return <QuotesModule company={company} tenantId={activeTenantId} />;
       case 'orders':
         return <SalesOrdersModule company={company} tenantId={activeTenantId} />;
+      case 'sellers':
+        return <SellersAndCommissionsModule company={company} tenantId={activeTenantId} />;
       case 'purchases':
         return <PurchaseOrdersModule company={company} tenantId={activeTenantId} />;
       case 'production':
