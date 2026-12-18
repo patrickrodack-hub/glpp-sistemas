@@ -2256,15 +2256,27 @@ erpRouter.post('/orders', requireAuth, async (req: AuthRequest, res) => {
       }
     }
 
-    // Apply coupon discount safely
+    // Apply coupon discount safely using per-tenant websiteConfig coupons
     let discount = Number(b.discount ?? 0);
     const couponCode = String(b.couponCode ?? '').trim().toUpperCase();
-    if (couponCode === 'ARTE10' && discount === 0) {
-      const rawSubtotal = b.items.reduce(
-        (acc: number, i: any) => acc + Number(i.quantity || 1) * Number(i.unitPrice || 0),
-        0,
-      );
-      discount = Number((rawSubtotal * 0.1).toFixed(2));
+    const rawSubtotal = b.items.reduce(
+      (acc: number, i: any) => acc + Number(i.quantity || 1) * Number(i.unitPrice || 0),
+      0,
+    );
+    if (couponCode) {
+      const [tenantCompany] = await db
+        .select()
+        .from(companies)
+        .where(eq(companies.id, tenantId))
+        .limit(1);
+      const evaluated = evaluateTenantCoupon(tenantCompany?.websiteConfigJson, couponCode, rawSubtotal);
+      if (evaluated.valid) {
+        discount = evaluated.discount;
+      } else if (b.source === 'store' || dbUser.role === 'cliente') {
+        discount = 0;
+      }
+    } else if (b.source === 'store' || dbUser.role === 'cliente') {
+      discount = 0;
     }
 
     const createdOrder = await createIntegratedOrder({
@@ -3771,6 +3783,53 @@ erpRouter.put(
       }
 
       const autoplaySeconds = Math.min(20, Math.max(3, Number(raw.heroAutoplaySeconds ?? 6) || 6));
+
+      const rawShipping = raw.shippingRules && typeof raw.shippingRules === 'object' ? raw.shippingRules : null;
+      const sanitizedShippingRules = rawShipping
+        ? {
+            standardFee: Math.max(0, Math.min(9999, Number(rawShipping.standardFee ?? 28) || 0)),
+            freeShippingMin: Math.max(0, Math.min(999999, Number(rawShipping.freeShippingMin ?? 450) || 0)),
+            allowStorePickup: rawShipping.allowStorePickup !== false,
+            storePickupLabel: String(
+              rawShipping.storePickupLabel ?? 'Retirar no balcão da gráfica (Grátis)',
+            )
+              .trim()
+              .slice(0, 120),
+            estimatedDaysNote: String(
+              rawShipping.estimatedDaysNote ?? 'Prazo médio de produção e envio: 3 a 7 dias úteis',
+            )
+              .trim()
+              .slice(0, 180),
+          }
+        : undefined;
+
+      const sanitizedCoupons = Array.isArray(raw.coupons)
+        ? raw.coupons
+            .slice(0, 30)
+            .map((c: any, idx: number) => {
+              const code = String(c?.code ?? '')
+                .trim()
+                .toUpperCase()
+                .replace(/[^A-Z0-9_-]/g, '')
+                .slice(0, 24);
+              const discountType = c?.discountType === 'fixed' ? 'fixed' : 'percent';
+              const rawVal = Math.max(0, Number(c?.value ?? 0) || 0);
+              const value = discountType === 'percent' ? Math.min(95, rawVal) : Math.min(99999, rawVal);
+              const expiresAtRaw = String(c?.expiresAt ?? '').trim().slice(0, 10);
+              const expiresAt = /^\d{4}-\d{2}-\d{2}$/.test(expiresAtRaw) ? expiresAtRaw : '';
+              return {
+                id: String(c?.id || `cupom-${idx + 1}`).slice(0, 48),
+                code,
+                discountType,
+                value,
+                minSubtotal: Math.max(0, Math.min(999999, Number(c?.minSubtotal ?? 0) || 0)),
+                expiresAt,
+                active: c?.active !== false,
+              };
+            })
+            .filter((c: any) => c.code.length >= 2 && c.value > 0)
+        : undefined;
+
       const sanitizedConfig = {
         announcementText: String(raw.announcementText ?? '').trim().slice(0, 220),
         showcaseTitle: String(raw.showcaseTitle ?? '').trim().slice(0, 120),
@@ -3785,6 +3844,8 @@ erpRouter.put(
         showHeroSlider: raw.showHeroSlider !== false,
         showBenefitsBar: raw.showBenefitsBar !== false,
         ...(sanitizedSlides !== undefined ? { heroSlides: sanitizedSlides } : {}),
+        ...(sanitizedShippingRules !== undefined ? { shippingRules: sanitizedShippingRules } : {}),
+        ...(sanitizedCoupons !== undefined ? { coupons: sanitizedCoupons } : {}),
       };
 
       const [updated] = await db
@@ -4203,8 +4264,871 @@ erpRouter.delete(
 );
 
 // ============================================================
-// 19. BACKUP & RECOVERY (PHYSICAL & CLOUD)
+// 19. STORE COUPONS, CEP LOOKUP, ERP NOTIFICATIONS & GLOBAL SEARCH
 // ============================================================
+interface EvaluatedCouponResult {
+  valid: boolean;
+  code: string;
+  discount: number;
+  discountType?: 'percent' | 'fixed';
+  value?: number;
+  message: string;
+}
+
+function evaluateTenantCoupon(
+  websiteConfigJson: string | null | undefined,
+  rawCode: string,
+  subtotal: number,
+): EvaluatedCouponResult {
+  const code = String(rawCode ?? '').trim().toUpperCase();
+  if (!code) {
+    return { valid: false, code: '', discount: 0, message: 'Informe um código de cupom.' };
+  }
+
+  let configuredCoupons: Array<{
+    code?: string;
+    discountType?: 'percent' | 'fixed';
+    value?: number;
+    minSubtotal?: number;
+    expiresAt?: string;
+    active?: boolean;
+  }> | null = null;
+
+  try {
+    if (websiteConfigJson) {
+      const parsed = JSON.parse(websiteConfigJson);
+      if (Array.isArray(parsed?.coupons)) {
+        configuredCoupons = parsed.coupons;
+      }
+    }
+  } catch {
+    configuredCoupons = null;
+  }
+
+  const effectiveCoupons =
+    configuredCoupons !== null
+      ? configuredCoupons
+      : [{ code: 'ARTE10', discountType: 'percent' as const, value: 10, minSubtotal: 0, expiresAt: '', active: true }];
+
+  const matched = effectiveCoupons.find(
+    (c) => String(c.code ?? '').trim().toUpperCase() === code,
+  );
+  if (!matched) {
+    return { valid: false, code, discount: 0, message: 'Cupom não encontrado para esta loja.' };
+  }
+  if (matched.active === false) {
+    return { valid: false, code, discount: 0, message: 'Este cupom está pausado no momento.' };
+  }
+  if (matched.expiresAt && /^\d{4}-\d{2}-\d{2}$/.test(matched.expiresAt)) {
+    const todayIso = new Date().toISOString().slice(0, 10);
+    if (todayIso > matched.expiresAt) {
+      return { valid: false, code, discount: 0, message: 'Este cupom expirou.' };
+    }
+  }
+  const minSub = Math.max(0, Number(matched.minSubtotal ?? 0) || 0);
+  if (subtotal < minSub) {
+    return {
+      valid: false,
+      code,
+      discount: 0,
+      message: `Cupom válido para pedidos a partir de R$ ${minSub.toFixed(2).replace('.', ',')}.`,
+    };
+  }
+
+  const discountType = matched.discountType === 'fixed' ? 'fixed' : 'percent';
+  const val = Math.max(0, Number(matched.value ?? 0) || 0);
+  const rawDiscount = discountType === 'fixed' ? val : subtotal * (Math.min(95, val) / 100);
+  const discount = Number(Math.min(subtotal, Math.max(0, rawDiscount)).toFixed(2));
+
+  return {
+    valid: true,
+    code,
+    discount,
+    discountType,
+    value: val,
+    message:
+      discountType === 'percent'
+        ? `Cupom ${code} aplicado (${val}% de desconto)!`
+        : `Cupom ${code} aplicado (R$ ${val.toFixed(2).replace('.', ',')} de desconto)!`,
+  };
+}
+
+erpRouter.get('/cep/:cep', async (req, res) => {
+  try {
+    const digits = String(req.params['cep'] ?? '').replace(/\D/g, '');
+    if (!/^\d{8}$/.test(digits)) {
+      res.status(400).json({ error: 'CEP inválido. Informe 8 dígitos numéricos.' });
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetch(`https://viacep.com.br/ws/${digits}/json/`, {
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      if (!response.ok) {
+        res.status(502).json({ error: 'Serviço de consulta de CEP indisponível no momento.' });
+        return;
+      }
+      const data = (await response.json()) as Record<string, unknown>;
+      if (data.erro) {
+        res.status(404).json({ error: 'CEP não encontrado.' });
+        return;
+      }
+      res.json({
+        cep: `${digits.slice(0, 5)}-${digits.slice(5)}`,
+        street: String(data.logradouro ?? '').slice(0, 160),
+        neighborhood: String(data.bairro ?? '').slice(0, 120),
+        city: String(data.localidade ?? '').slice(0, 120),
+        state: String(data.uf ?? '').slice(0, 4),
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (err) {
+    sanitizeError(res, err, 'Não foi possível consultar o CEP no momento.');
+  }
+});
+
+erpRouter.post('/store/validate-coupon', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenantId!;
+    const code = String(req.body?.code ?? '').trim();
+    const subtotal = Math.max(0, Number(req.body?.subtotal ?? 0) || 0);
+    const [company] = await db
+      .select({ websiteConfigJson: companies.websiteConfigJson })
+      .from(companies)
+      .where(eq(companies.id, tenantId))
+      .limit(1);
+
+    const result = evaluateTenantCoupon(company?.websiteConfigJson, code, subtotal);
+    res.json(result);
+  } catch (err) {
+    sanitizeError(res, err, 'Erro ao validar cupom.');
+  }
+});
+
+erpRouter.get(
+  '/notifications/summary',
+  requireAuth,
+  requireRole([...STAFF_ROLES]),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const [mats, txs, ords, msgs] = await Promise.all([
+        db.select().from(rawMaterials).where(eq(rawMaterials.tenantId, tenantId)),
+        db.select().from(financialTransactions).where(eq(financialTransactions.tenantId, tenantId)),
+        db.select().from(orders).where(eq(orders.tenantId, tenantId)),
+        db.select().from(inboxMessages).where(eq(inboxMessages.tenantId, tenantId)),
+      ]);
+
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const soonDate = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+
+      const lowStock = mats.filter((m) => Number(m.quantity) <= Number(m.minStock));
+      const overdueTxs = txs.filter(
+        (t) => t.status === 'pending' && t.dueDate && String(t.dueDate).slice(0, 10) < todayIso,
+      );
+      const dueSoonTxs = txs.filter((t) => {
+        const d = String(t.dueDate ?? '').slice(0, 10);
+        return t.status === 'pending' && d >= todayIso && d <= soonDate;
+      });
+      const pendingArtOrders = ords.filter(
+        (o) =>
+          o.status !== 'Cancelado' &&
+          o.status !== 'Entregue' &&
+          (o.status === 'Em análise' || (Boolean(o.artFileUrl) && !o.artApproved)),
+      );
+      const unreadMsgs = msgs.filter((m) => m.folder === 'inbox' && !m.isRead);
+
+      const items: Array<{
+        id: string;
+        type: 'stock' | 'finance_overdue' | 'finance_soon' | 'art' | 'inbox';
+        severity: 'critical' | 'warning' | 'info';
+        title: string;
+        subtitle: string;
+        targetTab: string;
+        count: number;
+      }> = [];
+
+      if (overdueTxs.length > 0) {
+        items.push({
+          id: 'finance-overdue',
+          type: 'finance_overdue',
+          severity: 'critical',
+          title: `${overdueTxs.length} lançamento(s) financeiro(s) em atraso`,
+          subtitle: 'Contas vencidas aguardando baixa no financeiro.',
+          targetTab: 'finance',
+          count: overdueTxs.length,
+        });
+      }
+
+      if (lowStock.length > 0) {
+        items.push({
+          id: 'stock-low',
+          type: 'stock',
+          severity: 'critical',
+          title: `${lowStock.length} insumo(s) abaixo do estoque mínimo`,
+          subtitle: lowStock
+            .slice(0, 2)
+            .map((m) => m.description)
+            .join(', '),
+          targetTab: 'raw-materials',
+          count: lowStock.length,
+        });
+      }
+
+      if (pendingArtOrders.length > 0) {
+        items.push({
+          id: 'orders-art',
+          type: 'art',
+          severity: 'warning',
+          title: `${pendingArtOrders.length} pedido(s) aguardando análise/aprovação de arte`,
+          subtitle: pendingArtOrders
+            .slice(0, 2)
+            .map((o) => o.orderNumber)
+            .join(', '),
+          targetTab: 'orders',
+          count: pendingArtOrders.length,
+        });
+      }
+
+      if (dueSoonTxs.length > 0) {
+        items.push({
+          id: 'finance-soon',
+          type: 'finance_soon',
+          severity: 'warning',
+          title: `${dueSoonTxs.length} conta(s) vencendo nos próximos 3 dias`,
+          subtitle: 'Verifique pagamentos e recebimentos programados.',
+          targetTab: 'finance',
+          count: dueSoonTxs.length,
+        });
+      }
+
+      if (unreadMsgs.length > 0) {
+        items.push({
+          id: 'inbox-unread',
+          type: 'inbox',
+          severity: 'info',
+          title: `${unreadMsgs.length} mensagem(ns) não lida(s) na Caixa de Entrada`,
+          subtitle: unreadMsgs[0]?.subject || 'Novos contatos de clientes e pedidos.',
+          targetTab: 'inbox',
+          count: unreadMsgs.length,
+        });
+      }
+
+      const totalCount = items.reduce((acc, i) => acc + i.count, 0);
+      res.json({ totalCount, items });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao carregar notificações.');
+    }
+  },
+);
+
+erpRouter.get(
+  '/erp/search',
+  requireAuth,
+  requireRole([...STAFF_ROLES]),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const q = String(req.query['q'] ?? '').trim().toLowerCase();
+      if (q.length < 2) {
+        res.json({ orders: [], customers: [], products: [], rawMaterials: [] });
+        return;
+      }
+
+      const [ords, custs, prods, mats] = await Promise.all([
+        db
+          .select({
+            id: orders.id,
+            orderNumber: orders.orderNumber,
+            customerName: orders.customerName,
+            status: orders.status,
+            total: orders.total,
+          })
+          .from(orders)
+          .where(eq(orders.tenantId, tenantId))
+          .orderBy(desc(orders.id))
+          .limit(200),
+        db
+          .select({
+            id: customers.id,
+            code: customers.code,
+            name: customers.name,
+            email: customers.email,
+            phone: customers.phone,
+            document: customers.document,
+          })
+          .from(customers)
+          .where(eq(customers.tenantId, tenantId))
+          .orderBy(desc(customers.id))
+          .limit(200),
+        db
+          .select({
+            id: products.id,
+            sku: products.sku,
+            name: products.name,
+            salePrice: products.salePrice,
+          })
+          .from(products)
+          .where(eq(products.tenantId, tenantId))
+          .orderBy(desc(products.id))
+          .limit(200),
+        db
+          .select({
+            id: rawMaterials.id,
+            code: rawMaterials.code,
+            description: rawMaterials.description,
+            quantity: rawMaterials.quantity,
+            unit: rawMaterials.unit,
+          })
+          .from(rawMaterials)
+          .where(eq(rawMaterials.tenantId, tenantId))
+          .orderBy(desc(rawMaterials.id))
+          .limit(200),
+      ]);
+
+      res.json({
+        orders: ords
+          .filter(
+            (o) =>
+              o.orderNumber.toLowerCase().includes(q) ||
+              o.customerName.toLowerCase().includes(q) ||
+              o.status.toLowerCase().includes(q),
+          )
+          .slice(0, 6),
+        customers: custs
+          .filter(
+            (c) =>
+              c.name.toLowerCase().includes(q) ||
+              c.code.toLowerCase().includes(q) ||
+              c.email.toLowerCase().includes(q) ||
+              c.document.toLowerCase().includes(q),
+          )
+          .slice(0, 6),
+        products: prods
+          .filter((p) => p.name.toLowerCase().includes(q) || p.sku.toLowerCase().includes(q))
+          .slice(0, 6),
+        rawMaterials: mats
+          .filter(
+            (m) => m.description.toLowerCase().includes(q) || m.code.toLowerCase().includes(q),
+          )
+          .slice(0, 6),
+      });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro na busca rápida do ERP.');
+    }
+  },
+);
+
+// ============================================================
+// 20. BACKUP & RECOVERY (PHYSICAL & CLOUD)
+// ============================================================
+async function buildFullTenantBackup(tenantId: number) {
+  const [
+    comp,
+    usr,
+    cats,
+    prods,
+    custs,
+    ords,
+    txs,
+    raws,
+    supps,
+    purch,
+    prodOrds,
+    qts,
+    msgs,
+    prices,
+  ] = await Promise.all([
+    db.select().from(companies).where(eq(companies.id, tenantId)),
+    db.select().from(users).where(eq(users.tenantId, tenantId)),
+    db.select().from(categories).where(eq(categories.tenantId, tenantId)),
+    db.select().from(products).where(eq(products.tenantId, tenantId)),
+    db.select().from(customers).where(eq(customers.tenantId, tenantId)),
+    db.select().from(orders).where(eq(orders.tenantId, tenantId)),
+    db.select().from(financialTransactions).where(eq(financialTransactions.tenantId, tenantId)),
+    db.select().from(rawMaterials).where(eq(rawMaterials.tenantId, tenantId)),
+    db.select().from(suppliers).where(eq(suppliers.tenantId, tenantId)),
+    db.select().from(purchaseOrders).where(eq(purchaseOrders.tenantId, tenantId)),
+    db.select().from(productionOrders).where(eq(productionOrders.tenantId, tenantId)),
+    db.select().from(quotes).where(eq(quotes.tenantId, tenantId)),
+    db.select().from(inboxMessages).where(eq(inboxMessages.tenantId, tenantId)),
+    db.select().from(priceTables).where(eq(priceTables.tenantId, tenantId)),
+  ]);
+
+  const tenantOrderIds = ords.map((o) => o.id);
+  const tenantOrderItems =
+    tenantOrderIds.length > 0
+      ? await db.select().from(orderItems).where(inArray(orderItems.orderId, tenantOrderIds))
+      : [];
+
+  return {
+    version: '2.0',
+    exportedAt: new Date().toISOString(),
+    tenantId,
+    company: comp[0] || null,
+    users: usr.map(sanitizeUser),
+    categories: cats,
+    suppliers: supps,
+    rawMaterials: raws,
+    priceTables: prices,
+    products: prods,
+    customers: custs,
+    quotes: qts,
+    orders: ords,
+    orderItems: tenantOrderItems,
+    productionOrders: prodOrds,
+    purchaseOrders: purch,
+    financialTransactions: txs,
+    inboxMessages: msgs,
+  };
+}
+
+async function restoreTenantBackupData(tenantId: number, data: Record<string, any>) {
+  const counts = {
+    companyUpdated: false,
+    categories: 0,
+    suppliers: 0,
+    rawMaterials: 0,
+    priceTables: 0,
+    products: 0,
+    customers: 0,
+    quotes: 0,
+    orders: 0,
+    productionOrders: 0,
+    financialTransactions: 0,
+  };
+
+  if (data.company && typeof data.company === 'object') {
+    await db
+      .update(companies)
+      .set({
+        legalName: String(data.company.legalName ?? ''),
+        tradeName: String(data.company.tradeName ?? ''),
+        cnpj: String(data.company.cnpj ?? ''),
+        address: String(data.company.address ?? ''),
+        phone: String(data.company.phone ?? ''),
+        whatsapp: String(data.company.whatsapp ?? ''),
+        email: String(data.company.email ?? ''),
+        website: String(data.company.website ?? ''),
+        logoUrl: data.company.logoUrl ? sanitizeBrandImageUrl(data.company.logoUrl, true) : '',
+        appIconUrl: data.company.appIconUrl ? sanitizeBrandImageUrl(data.company.appIconUrl, true) : '',
+        socialLinksJson: String(data.company.socialLinksJson ?? '{}'),
+        websiteConfigJson: String(data.company.websiteConfigJson ?? '{}'),
+        pixKey: String(data.company.pixKey ?? ''),
+        pixConfigJson: String(data.company.pixConfigJson ?? '{}'),
+        primaryColor: String(data.company.primaryColor ?? '#111827'),
+        updatedAt: new Date(),
+      })
+      .where(eq(companies.id, tenantId));
+    counts.companyUpdated = true;
+  }
+
+  const categoryIdMap = new Map<number, number>();
+  if (Array.isArray(data.categories)) {
+    for (const cat of data.categories) {
+      if (!cat?.slug || !cat?.name) continue;
+      const existing = await db
+        .select()
+        .from(categories)
+        .where(and(eq(categories.tenantId, tenantId), eq(categories.slug, String(cat.slug))))
+        .limit(1);
+      if (existing.length === 0) {
+        const [inserted] = await db
+          .insert(categories)
+          .values({
+            tenantId,
+            name: String(cat.name),
+            slug: String(cat.slug),
+            description: String(cat.description ?? ''),
+          })
+          .returning();
+        if (cat.id && inserted?.id) categoryIdMap.set(Number(cat.id), inserted.id);
+        counts.categories += 1;
+      } else if (cat.id) {
+        categoryIdMap.set(Number(cat.id), existing[0].id);
+      }
+    }
+  }
+
+  const supplierIdMap = new Map<number, number>();
+  if (Array.isArray(data.suppliers)) {
+    for (const sup of data.suppliers) {
+      if (!sup?.tradeName) continue;
+      const code = String(sup.code || `FOR-${Date.now().toString().slice(-4)}`);
+      const existing = await db
+        .select()
+        .from(suppliers)
+        .where(and(eq(suppliers.tenantId, tenantId), eq(suppliers.code, code)))
+        .limit(1);
+      if (existing.length === 0) {
+        const [inserted] = await db
+          .insert(suppliers)
+          .values({
+            tenantId,
+            code,
+            legalName: String(sup.legalName ?? sup.tradeName),
+            tradeName: String(sup.tradeName),
+            cnpj: String(sup.cnpj ?? ''),
+            address: String(sup.address ?? ''),
+            phone: String(sup.phone ?? ''),
+            whatsapp: String(sup.whatsapp ?? ''),
+            email: String(sup.email ?? ''),
+            commercialContact: String(sup.commercialContact ?? ''),
+            suppliedProductsText: String(sup.suppliedProductsText ?? ''),
+            paymentTerms: String(sup.paymentTerms ?? '30 dias'),
+            leadTimeDays: Number(sup.leadTimeDays ?? 5),
+            notes: String(sup.notes ?? ''),
+          })
+          .returning();
+        if (sup.id && inserted?.id) supplierIdMap.set(Number(sup.id), inserted.id);
+        counts.suppliers += 1;
+      } else if (sup.id) {
+        supplierIdMap.set(Number(sup.id), existing[0].id);
+      }
+    }
+  }
+
+  if (Array.isArray(data.rawMaterials)) {
+    for (const mat of data.rawMaterials) {
+      if (!mat?.code || !mat?.description) continue;
+      const existing = await db
+        .select()
+        .from(rawMaterials)
+        .where(and(eq(rawMaterials.tenantId, tenantId), eq(rawMaterials.code, String(mat.code))))
+        .limit(1);
+      if (existing.length === 0) {
+        await db.insert(rawMaterials).values({
+          tenantId,
+          code: String(mat.code),
+          description: String(mat.description),
+          category: String(mat.category ?? 'Papéis'),
+          unit: String(mat.unit ?? 'un'),
+          quantity: Number(mat.quantity ?? 0),
+          minStock: Number(mat.minStock ?? 10),
+          maxStock: Number(mat.maxStock ?? 200),
+          acquisitionCost: Number(mat.acquisitionCost ?? 0),
+          avgCost: Number(mat.avgCost ?? mat.acquisitionCost ?? 0),
+          supplierId: mat.supplierId ? (supplierIdMap.get(Number(mat.supplierId)) ?? null) : null,
+          imageUrl: mat.imageUrl ? sanitizeBrandImageUrl(mat.imageUrl, true) : '',
+          location: String(mat.location ?? 'Estoque Principal'),
+        });
+        counts.rawMaterials += 1;
+      }
+    }
+  }
+
+  if (Array.isArray(data.priceTables)) {
+    for (const pt of data.priceTables) {
+      if (!pt?.name) continue;
+      const existing = await db
+        .select()
+        .from(priceTables)
+        .where(and(eq(priceTables.tenantId, tenantId), eq(priceTables.name, String(pt.name))))
+        .limit(1);
+      if (existing.length === 0) {
+        await db.insert(priceTables).values({
+          tenantId,
+          name: String(pt.name),
+          tableType: String(pt.tableType ?? 'varejo'),
+          pricingMode: String(pt.pricingMode ?? 'margin'),
+          percentValue: Number(pt.percentValue ?? 40),
+          discountPercent: Number(pt.discountPercent ?? 0),
+          minQuantity: Number(pt.minQuantity ?? 1),
+          requiresApprovalAboveDiscount: Number(pt.requiresApprovalAboveDiscount ?? 15),
+          active: pt.active !== false,
+        });
+        counts.priceTables += 1;
+      }
+    }
+  }
+
+  const productIdMap = new Map<number, number>();
+  if (Array.isArray(data.products)) {
+    for (const prod of data.products) {
+      if (!prod?.sku || !prod?.name) continue;
+      const existing = await db
+        .select()
+        .from(products)
+        .where(and(eq(products.tenantId, tenantId), eq(products.sku, String(prod.sku))))
+        .limit(1);
+      if (existing.length === 0) {
+        const mappedCatId = prod.categoryId
+          ? (categoryIdMap.get(Number(prod.categoryId)) ?? null)
+          : null;
+        const [inserted] = await db
+          .insert(products)
+          .values({
+            tenantId,
+            code: String(prod.code || prod.sku),
+            sku: String(prod.sku),
+            name: String(prod.name),
+            description: String(prod.description ?? ''),
+            categoryId: mappedCatId,
+            subcategory: String(prod.subcategory ?? ''),
+            brand: String(prod.brand ?? ''),
+            productType: String(prod.productType ?? 'physical'),
+            imageUrl: prod.imageUrl ? sanitizeBrandImageUrl(prod.imageUrl, true) : '',
+            galleryJson: String(prod.galleryJson ?? '[]'),
+            unit: String(prod.unit ?? 'un'),
+            rawMaterialCost: Number(prod.rawMaterialCost ?? 0),
+            productionCost: Number(prod.productionCost ?? 0),
+            laborCost: Number(prod.laborCost ?? 0),
+            operationalCost: Number(prod.operationalCost ?? 0),
+            additionalCost: Number(prod.additionalCost ?? 0),
+            taxPercent: Number(prod.taxPercent ?? 6),
+            cost: Number(prod.cost ?? 0),
+            salePrice: Number(prod.salePrice ?? 0),
+            promoPrice: prod.promoPrice != null ? Number(prod.promoPrice) : null,
+            profitMargin: Number(prod.profitMargin ?? 0),
+            stockQty: Number(prod.stockQty ?? 0),
+            reservedQty: Number(prod.reservedQty ?? 0),
+            minStock: Number(prod.minStock ?? 5),
+            weightKg: Number(prod.weightKg ?? 0.2),
+            dimensions: String(prod.dimensions ?? '30x21x2 cm'),
+            productionDays: Number(prod.productionDays ?? 2),
+            digitalFileUrl: String(prod.digitalFileUrl ?? ''),
+            variationsJson: String(prod.variationsJson ?? '[]'),
+            customizationOptionsJson: String(prod.customizationOptionsJson ?? '{}'),
+            featured: Boolean(prod.featured),
+            active: prod.active !== false,
+          })
+          .returning();
+        if (prod.id && inserted?.id) productIdMap.set(Number(prod.id), inserted.id);
+        counts.products += 1;
+      } else if (prod.id) {
+        productIdMap.set(Number(prod.id), existing[0].id);
+      }
+    }
+  }
+
+  const customerIdMap = new Map<number, number>();
+  if (Array.isArray(data.customers)) {
+    for (const cust of data.customers) {
+      if (!cust?.code || !cust?.name) continue;
+      const existing = await db
+        .select()
+        .from(customers)
+        .where(and(eq(customers.tenantId, tenantId), eq(customers.code, String(cust.code))))
+        .limit(1);
+      if (existing.length === 0) {
+        const [inserted] = await db
+          .insert(customers)
+          .values({
+            tenantId,
+            code: String(cust.code),
+            name: String(cust.name),
+            document: String(cust.document ?? ''),
+            phone: String(cust.phone ?? ''),
+            whatsapp: String(cust.whatsapp ?? ''),
+            email: String(cust.email ?? ''),
+            address: String(cust.address ?? ''),
+            cep: String(cust.cep ?? ''),
+            city: String(cust.city ?? ''),
+            state: String(cust.state ?? ''),
+            customerGroup: String(cust.customerGroup ?? 'Varejo'),
+            creditLimit: Number(cust.creditLimit ?? 0),
+            paymentTerms: String(cust.paymentTerms ?? 'À vista / PIX'),
+            authorizedDiscount: Number(cust.authorizedDiscount ?? 0),
+            status: String(cust.status ?? 'active'),
+            notes: String(cust.notes ?? ''),
+          })
+          .returning();
+        if (cust.id && inserted?.id) customerIdMap.set(Number(cust.id), inserted.id);
+        counts.customers += 1;
+      } else if (cust.id) {
+        customerIdMap.set(Number(cust.id), existing[0].id);
+      }
+    }
+  }
+
+  if (Array.isArray(data.quotes)) {
+    for (const qt of data.quotes) {
+      if (!qt?.quoteNumber) continue;
+      const existing = await db
+        .select()
+        .from(quotes)
+        .where(and(eq(quotes.tenantId, tenantId), eq(quotes.quoteNumber, String(qt.quoteNumber))))
+        .limit(1);
+      if (existing.length === 0) {
+        await db.insert(quotes).values({
+          tenantId,
+          quoteNumber: String(qt.quoteNumber),
+          customerId: qt.customerId ? (customerIdMap.get(Number(qt.customerId)) ?? null) : null,
+          customerName: String(qt.customerName ?? 'Cliente'),
+          itemsJson: String(qt.itemsJson ?? '[]'),
+          subtotal: Number(qt.subtotal ?? 0),
+          discount: Number(qt.discount ?? 0),
+          taxAmount: Number(qt.taxAmount ?? 0),
+          freight: Number(qt.freight ?? 0),
+          total: Number(qt.total ?? 0),
+          validUntil: String(qt.validUntil ?? ''),
+          deliveryDays: Number(qt.deliveryDays ?? 5),
+          paymentTerms: String(qt.paymentTerms ?? 'PIX'),
+          status: String(qt.status ?? 'draft'),
+          notes: String(qt.notes ?? ''),
+        });
+        counts.quotes += 1;
+      }
+    }
+  }
+
+  const orderIdMap = new Map<number, number>();
+  if (Array.isArray(data.orders)) {
+    for (const ord of data.orders) {
+      if (!ord?.orderNumber) continue;
+      const existing = await db
+        .select()
+        .from(orders)
+        .where(and(eq(orders.tenantId, tenantId), eq(orders.orderNumber, String(ord.orderNumber))))
+        .limit(1);
+      if (existing.length === 0) {
+        const [inserted] = await db
+          .insert(orders)
+          .values({
+            tenantId,
+            orderNumber: String(ord.orderNumber),
+            source: String(ord.source ?? 'store'),
+            customerId: ord.customerId ? (customerIdMap.get(Number(ord.customerId)) ?? null) : null,
+            customerName: String(ord.customerName ?? 'Cliente'),
+            customerEmail: String(ord.customerEmail ?? ''),
+            status: String(ord.status ?? 'Aguardando pagamento'),
+            paymentStatus: String(ord.paymentStatus ?? 'pending'),
+            paymentMethod: String(ord.paymentMethod ?? 'PIX'),
+            installments: Number(ord.installments ?? 1),
+            subtotal: Number(ord.subtotal ?? 0),
+            discount: Number(ord.discount ?? 0),
+            taxAmount: Number(ord.taxAmount ?? 0),
+            freight: Number(ord.freight ?? 0),
+            total: Number(ord.total ?? 0),
+            couponCode: String(ord.couponCode ?? ''),
+            shippingAddressJson: String(ord.shippingAddressJson ?? '{}'),
+            artInstructions: String(ord.artInstructions ?? ''),
+            artFileUrl: String(ord.artFileUrl ?? ''),
+            artPreviewUrl: String(ord.artPreviewUrl ?? ''),
+            artApproved: Boolean(ord.artApproved),
+            trackingCode: String(ord.trackingCode ?? ''),
+            carrier: String(ord.carrier ?? ''),
+            notes: String(ord.notes ?? ''),
+          })
+          .returning();
+        if (ord.id && inserted?.id) {
+          orderIdMap.set(Number(ord.id), inserted.id);
+          if (Array.isArray(data.orderItems)) {
+            const matchingItems = data.orderItems.filter(
+              (it: any) => Number(it?.orderId) === Number(ord.id),
+            );
+            for (const it of matchingItems) {
+              await db.insert(orderItems).values({
+                tenantId,
+                orderId: inserted.id,
+                productId: it.productId ? (productIdMap.get(Number(it.productId)) ?? null) : null,
+                sku: String(it.sku ?? ''),
+                productName: String(it.productName ?? 'Item'),
+                productType: String(it.productType ?? 'physical'),
+                imageUrl: it.imageUrl ? sanitizeBrandImageUrl(it.imageUrl, true) : '',
+                quantity: Number(it.quantity ?? 1),
+                unitPrice: Number(it.unitPrice ?? 0),
+                unitCost: Number(it.unitCost ?? 0),
+                totalPrice: Number(it.totalPrice ?? 0),
+                customizationJson: String(it.customizationJson ?? '{}'),
+                digitalFileUrl: String(it.digitalFileUrl ?? ''),
+              });
+            }
+          }
+        }
+        counts.orders += 1;
+      } else if (ord.id) {
+        orderIdMap.set(Number(ord.id), existing[0].id);
+      }
+    }
+  }
+
+  if (Array.isArray(data.productionOrders)) {
+    for (const op of data.productionOrders) {
+      const opCode = String(op?.opNumber || op?.osNumber || '').trim();
+      if (!opCode) continue;
+      const existing = await db
+        .select()
+        .from(productionOrders)
+        .where(
+          and(
+            eq(productionOrders.tenantId, tenantId),
+            eq(productionOrders.opNumber, opCode),
+          ),
+        )
+        .limit(1);
+      if (existing.length === 0) {
+        await db.insert(productionOrders).values({
+          tenantId,
+          opNumber: opCode,
+          orderId: op.orderId ? (orderIdMap.get(Number(op.orderId)) ?? null) : null,
+          orderNumber: String(op.orderNumber ?? ''),
+          productId: op.productId ? (productIdMap.get(Number(op.productId)) ?? null) : null,
+          productName: String(op.productName ?? 'Produção'),
+          quantity: Number(op.quantity ?? 1),
+          stage: String(op.stage ?? 'Pedido recebido'),
+          assignedTo: String(op.assignedTo ?? 'Equipe Produção'),
+          deadline: String(op.deadline ?? op.dueDate ?? ''),
+          realCost: Number(op.realCost ?? 0),
+          materialsConsumedJson: String(op.materialsConsumedJson ?? '[]'),
+          notes: String(op.notes ?? ''),
+        });
+        counts.productionOrders += 1;
+      }
+    }
+  }
+
+  if (Array.isArray(data.financialTransactions)) {
+    const existingTxs = await db
+      .select({
+        description: financialTransactions.description,
+        dueDate: financialTransactions.dueDate,
+        amount: financialTransactions.amount,
+      })
+      .from(financialTransactions)
+      .where(eq(financialTransactions.tenantId, tenantId));
+    const txSignatureSet = new Set(
+      existingTxs.map((t) => `${t.description}|${t.dueDate}|${Number(t.amount).toFixed(2)}`),
+    );
+
+    for (const tx of data.financialTransactions) {
+      if (!tx?.description) continue;
+      const sig = `${String(tx.description)}|${String(tx.dueDate ?? '')}|${Number(tx.amount ?? 0).toFixed(2)}`;
+      if (!txSignatureSet.has(sig)) {
+        const txType = tx.type === 'payable' || tx.type === 'expense' ? 'payable' : 'receivable';
+        await db.insert(financialTransactions).values({
+          tenantId,
+          type: txType,
+          category: String(tx.category ?? 'Vendas'),
+          costCenter: String(tx.costCenter ?? 'Operacional'),
+          expenseNature: String(tx.expenseNature ?? 'variavel'),
+          description: String(tx.description),
+          amount: Number(tx.amount ?? 0),
+          paidAmount: Number(tx.paidAmount ?? 0),
+          dueDate: String(tx.dueDate ?? new Date().toISOString().slice(0, 10)),
+          paidAt: tx.paidAt ? String(tx.paidAt) : null,
+          status: String(tx.status ?? 'pending'),
+          paymentMethod: String(tx.paymentMethod ?? 'PIX'),
+          reconciled: Boolean(tx.reconciled),
+          referenceType: String(tx.referenceType ?? 'manual'),
+          referenceId: tx.referenceId ? Number(tx.referenceId) : null,
+          customerId: tx.customerId ? (customerIdMap.get(Number(tx.customerId)) ?? null) : null,
+          supplierId: tx.supplierId ? (supplierIdMap.get(Number(tx.supplierId)) ?? null) : null,
+        });
+        txSignatureSet.add(sig);
+        counts.financialTransactions += 1;
+      }
+    }
+  }
+
+  return counts;
+}
+
 erpRouter.get(
   '/backup/export',
   requireAuth,
@@ -4212,64 +5136,12 @@ erpRouter.get(
   async (req: AuthRequest, res) => {
     try {
       const tenantId = req.tenantId!;
-      const [
-        comp,
-        usr,
-        cats,
-        prods,
-        custs,
-        ords,
-        ordItems,
-        txs,
-        raws,
-        supps,
-        purch,
-        prodOrds,
-        qts,
-        msgs,
-        prices,
-      ] = await Promise.all([
-        db.select().from(companies).where(eq(companies.id, tenantId)),
-        db.select().from(users).where(eq(users.tenantId, tenantId)),
-        db.select().from(categories).where(eq(categories.tenantId, tenantId)),
-        db.select().from(products).where(eq(products.tenantId, tenantId)),
-        db.select().from(customers).where(eq(customers.tenantId, tenantId)),
-        db.select().from(orders).where(eq(orders.tenantId, tenantId)),
-        db.select().from(orderItems),
-        db.select().from(financialTransactions).where(eq(financialTransactions.tenantId, tenantId)),
-        db.select().from(rawMaterials).where(eq(rawMaterials.tenantId, tenantId)),
-        db.select().from(suppliers).where(eq(suppliers.tenantId, tenantId)),
-        db.select().from(purchaseOrders).where(eq(purchaseOrders.tenantId, tenantId)),
-        db.select().from(productionOrders).where(eq(productionOrders.tenantId, tenantId)),
-        db.select().from(quotes).where(eq(quotes.tenantId, tenantId)),
-        db.select().from(inboxMessages).where(eq(inboxMessages.tenantId, tenantId)),
-        db.select().from(priceTables).where(eq(priceTables.tenantId, tenantId)),
-      ]);
-
-      const backupPayload = {
-        version: '1.0',
-        exportedAt: new Date().toISOString(),
-        tenantId,
-        company: comp[0] || null,
-        users: usr.map(sanitizeUser),
-        categories: cats,
-        products: prods,
-        customers: custs,
-        orders: ords,
-        orderItems,
-        financialTransactions: txs,
-        rawMaterials: raws,
-        suppliers: supps,
-        purchaseOrders: purch,
-        productionOrders: prodOrds,
-        quotes: qts,
-        inboxMessages: msgs,
-        priceTables: prices,
-      };
+      const backupPayload = await buildFullTenantBackup(tenantId);
 
       await logAudit(req, 'EXPORT_PHYSICAL_BACKUP', 'backup', tenantId, {
-        productsCount: prods.length,
-        ordersCount: ords.length,
+        productsCount: backupPayload.products.length,
+        ordersCount: backupPayload.orders.length,
+        customersCount: backupPayload.customers.length,
       });
 
       res.setHeader('Content-Type', 'application/json');
@@ -4292,91 +5164,20 @@ erpRouter.post(
     try {
       const tenantId = req.tenantId!;
       const data = req.body;
-      if (!data || typeof data !== 'object' || !data.company) {
+      if (!data || typeof data !== 'object' || (!data.company && !Array.isArray(data.products))) {
         res.status(400).json({ error: 'Arquivo de backup inválido ou formato incompatível.' });
         return;
       }
 
-      if (data.company) {
-        await db
-          .update(companies)
-          .set({
-            legalName: data.company.legalName,
-            tradeName: data.company.tradeName,
-            cnpj: data.company.cnpj,
-            address: data.company.address,
-            phone: data.company.phone,
-            whatsapp: data.company.whatsapp,
-            email: data.company.email,
-            website: data.company.website,
-            logoUrl: data.company.logoUrl,
-            appIconUrl: data.company.appIconUrl,
-            socialLinksJson: data.company.socialLinksJson,
-            pixKey: data.company.pixKey,
-            pixConfigJson: data.company.pixConfigJson,
-            primaryColor: data.company.primaryColor,
-          })
-          .where(eq(companies.id, tenantId));
-      }
+      const restored = await restoreTenantBackupData(tenantId, data);
 
-      if (Array.isArray(data.categories)) {
-        for (const cat of data.categories) {
-          const existing = await db
-            .select()
-            .from(categories)
-            .where(and(eq(categories.tenantId, tenantId), eq(categories.slug, cat.slug)))
-            .limit(1);
-          if (existing.length === 0) {
-            await db.insert(categories).values({
-              tenantId,
-              name: cat.name,
-              slug: cat.slug,
-              description: cat.description || '',
-            });
-          }
-        }
-      }
+      await logAudit(req, 'RESTORE_PHYSICAL_BACKUP', 'backup', tenantId, restored);
 
-      if (Array.isArray(data.products)) {
-        for (const prod of data.products) {
-          const existing = await db
-            .select()
-            .from(products)
-            .where(and(eq(products.tenantId, tenantId), eq(products.sku, prod.sku)))
-            .limit(1);
-          if (existing.length === 0) {
-            await db.insert(products).values({
-              ...prod,
-              id: undefined,
-              tenantId,
-            });
-          }
-        }
-      }
-
-      if (Array.isArray(data.customers)) {
-        for (const cust of data.customers) {
-          const existing = await db
-            .select()
-            .from(customers)
-            .where(and(eq(customers.tenantId, tenantId), eq(customers.code, cust.code)))
-            .limit(1);
-          if (existing.length === 0) {
-            await db.insert(customers).values({
-              ...cust,
-              id: undefined,
-              tenantId,
-            });
-          }
-        }
-      }
-
-      await logAudit(req, 'RESTORE_PHYSICAL_BACKUP', 'backup', tenantId, {
-        restoredCategories: data.categories?.length || 0,
-        restoredProducts: data.products?.length || 0,
+      res.json({
+        success: true,
+        restored,
+        message: 'Backup completo restaurado com sucesso!',
       });
-
-      res.json({ success: true, message: 'Backup restaurado com sucesso!' });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao restaurar backup.');
     }
@@ -4414,34 +5215,30 @@ erpRouter.get(
         .orderBy(desc(auditLogs.createdAt))
         .limit(20);
 
-      const snapshots: Array<{
-        id: string;
-        name: string;
-        createdAt: string;
-        sizeKb: number;
-        recordCount: number;
-        type: 'manual' | 'automatic' | 'cloud';
-      }> = logs.map((l, idx) => ({
-        id: String(l.id),
-        name: `Snapshot Nuvem #${logs.length - idx} (${
-          l.createdAt ? new Date(l.createdAt).toLocaleDateString('pt-BR') : 'Hoje'
-        })`,
-        createdAt: l.createdAt ? l.createdAt.toISOString() : new Date().toISOString(),
-        sizeKb: Math.floor(120 + Math.random() * 300),
-        recordCount: prods.length + ords.length + custs.length,
-        type: 'cloud',
-      }));
-
-      if (snapshots.length === 0) {
-        snapshots.push({
-          id: 'default-snapshot-1',
-          name: 'Snapshot Automático Inicial',
-          createdAt: new Date().toISOString(),
-          sizeKb: 245,
-          recordCount: prods.length + ords.length + custs.length,
-          type: 'automatic' as const,
-        });
-      }
+      const snapshots = logs.map((l, idx) => {
+        let meta: Record<string, any> = {};
+        let hasFullPayload = false;
+        try {
+          const parsed = JSON.parse(l.detailsJson || '{}');
+          meta = parsed.meta || parsed;
+          hasFullPayload = Boolean(parsed.snapshot);
+        } catch {
+          meta = {};
+        }
+        return {
+          id: String(l.id),
+          name:
+            String(meta.name || '') ||
+            `Snapshot Nuvem #${logs.length - idx} (${
+              l.createdAt ? new Date(l.createdAt).toLocaleDateString('pt-BR') : 'Hoje'
+            })`,
+          createdAt: l.createdAt ? l.createdAt.toISOString() : new Date().toISOString(),
+          sizeKb: Number(meta.sizeKb) || Math.max(1, Math.round(Buffer.byteLength(l.detailsJson || '{}') / 1024)),
+          recordCount: Number(meta.recordCount) || prods.length + ords.length + custs.length + txs.length,
+          type: (meta.type === 'automatic' ? 'automatic' : 'cloud') as 'manual' | 'automatic' | 'cloud',
+          hasFullPayload,
+        };
+      });
 
       res.json({ snapshots, stats });
     } catch (err) {
@@ -4457,12 +5254,97 @@ erpRouter.post(
   async (req: AuthRequest, res) => {
     try {
       const tenantId = req.tenantId!;
+      const payload = await buildFullTenantBackup(tenantId);
+      const serialized = JSON.stringify(payload);
+      const sizeKb = Math.max(1, Math.round(Buffer.byteLength(serialized) / 1024));
+      const recordCount =
+        payload.categories.length +
+        payload.suppliers.length +
+        payload.rawMaterials.length +
+        payload.products.length +
+        payload.customers.length +
+        payload.quotes.length +
+        payload.orders.length +
+        payload.productionOrders.length +
+        payload.financialTransactions.length;
+
+      const customLabel = String(req.body?.name ?? '').trim().slice(0, 80);
+      const snapshotName =
+        customLabel || `Snapshot Nuvem (${new Date().toLocaleString('pt-BR')})`;
+
       await logAudit(req, 'CREATE_CLOUD_SNAPSHOT', 'backup', tenantId, {
-        timestamp: new Date().toISOString(),
+        meta: {
+          name: snapshotName,
+          sizeKb,
+          recordCount,
+          type: 'cloud',
+          timestamp: payload.exportedAt,
+        },
+        snapshot: payload,
       });
-      res.status(201).json({ success: true, message: 'Snapshot criado na nuvem com sucesso!' });
+
+      res.status(201).json({
+        success: true,
+        sizeKb,
+        recordCount,
+        message: 'Snapshot completo salvo na nuvem com sucesso!',
+      });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao criar snapshot.');
+    }
+  },
+);
+
+erpRouter.get(
+  '/backup/snapshots/:id/download',
+  requireAuth,
+  requireRole(['admin'], 'backup'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const snapshotId = Number(req.params['id']);
+      if (!Number.isFinite(snapshotId)) {
+        res.status(400).json({ error: 'ID de snapshot inválido.' });
+        return;
+      }
+
+      const [log] = await db
+        .select()
+        .from(auditLogs)
+        .where(
+          and(
+            eq(auditLogs.id, snapshotId),
+            eq(auditLogs.tenantId, tenantId),
+            eq(auditLogs.action, 'CREATE_CLOUD_SNAPSHOT'),
+          ),
+        )
+        .limit(1);
+
+      if (!log) {
+        res.status(404).json({ error: 'Snapshot não encontrado para esta empresa.' });
+        return;
+      }
+
+      let snapshotPayload: Record<string, any> | null = null;
+      try {
+        const parsed = JSON.parse(log.detailsJson || '{}');
+        if (parsed?.snapshot) snapshotPayload = parsed.snapshot;
+      } catch {
+        snapshotPayload = null;
+      }
+
+      if (!snapshotPayload) {
+        snapshotPayload = await buildFullTenantBackup(tenantId);
+      }
+
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="snapshot-${snapshotId}-tenant-${tenantId}.json"`,
+      );
+      res.send(JSON.stringify(snapshotPayload, null, 2));
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao baixar snapshot.');
     }
   },
 );
@@ -4474,12 +5356,58 @@ erpRouter.post(
   async (req: AuthRequest, res) => {
     try {
       const tenantId = req.tenantId!;
-      const snapshotId = req.params['id'];
-      await logAudit(req, 'RESTORE_CLOUD_SNAPSHOT', 'backup', tenantId, { snapshotId });
-      res.json({ success: true, message: 'Snapshot na nuvem restaurado com sucesso!' });
+      const snapshotId = Number(req.params['id']);
+      if (!Number.isFinite(snapshotId)) {
+        res.status(400).json({ error: 'ID de snapshot inválido.' });
+        return;
+      }
+
+      const [log] = await db
+        .select()
+        .from(auditLogs)
+        .where(
+          and(
+            eq(auditLogs.id, snapshotId),
+            eq(auditLogs.tenantId, tenantId),
+            eq(auditLogs.action, 'CREATE_CLOUD_SNAPSHOT'),
+          ),
+        )
+        .limit(1);
+
+      if (!log) {
+        res.status(404).json({ error: 'Snapshot não encontrado para esta empresa.' });
+        return;
+      }
+
+      let snapshotPayload: Record<string, any> | null = null;
+      try {
+        const parsed = JSON.parse(log.detailsJson || '{}');
+        if (parsed?.snapshot) snapshotPayload = parsed.snapshot;
+      } catch {
+        snapshotPayload = null;
+      }
+
+      if (!snapshotPayload) {
+        res.status(400).json({
+          error: 'Este snapshot legado não possui payload completo. Crie um novo snapshot na nuvem.',
+        });
+        return;
+      }
+
+      const restored = await restoreTenantBackupData(tenantId, snapshotPayload);
+      await logAudit(req, 'RESTORE_CLOUD_SNAPSHOT', 'backup', tenantId, {
+        snapshotId,
+        restored,
+      });
+      res.json({
+        success: true,
+        restored,
+        message: 'Snapshot na nuvem restaurado integralmente com sucesso!',
+      });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao restaurar snapshot.');
     }
   },
 );
+
 

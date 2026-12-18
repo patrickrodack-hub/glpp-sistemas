@@ -90,13 +90,17 @@ export function formatInstagramDisplay(raw?: string | null): string {
 export function buildWhatsAppDirectUrl(
   phoneOrWhatsapp?: string | null,
   companyName?: string,
+  customMessage?: string,
 ): string {
   const digits = String(phoneOrWhatsapp ?? '').replace(/\D/g, '');
   if (digits.length < 10) return '';
   const fullNumber = digits.startsWith('55') && digits.length >= 12 ? digits : `55${digits}`;
-  const greeting = companyName
-    ? `Olá! Gostaria de falar com o atendimento (SAC) da ${companyName}.`
-    : 'Olá! Gostaria de falar com o atendimento (SAC).';
+  const greeting =
+    customMessage && customMessage.trim()
+      ? customMessage.trim()
+      : companyName
+        ? `Olá! Gostaria de falar com o atendimento (SAC) da ${companyName}.`
+        : 'Olá! Gostaria de falar com o atendimento (SAC).';
   return `https://wa.me/${fullNumber}?text=${encodeURIComponent(greeting)}`;
 }
 

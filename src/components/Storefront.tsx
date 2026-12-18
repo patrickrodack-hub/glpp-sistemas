@@ -16,9 +16,11 @@ import {
   Instagram,
   LayoutDashboard,
   Linkedin,
+  Loader2,
   LogIn,
   LogOut,
   Mail,
+  MapPin,
   MessageCircle,
   MessageSquare,
   Minus,
@@ -30,10 +32,13 @@ import {
   QrCode,
   ReceiptText,
   Search,
+  Share2,
   ShieldCheck,
   ShoppingCart,
   Sparkles,
+  Store,
   Sun,
+  Tag,
   Trash2,
   Truck,
   Twitter,
@@ -48,6 +53,7 @@ import {
   normalizeSocialUrl,
   parseSocialLinks,
 } from '../lib/socialLinks.ts';
+import { apiFetch, buildTenantUrl } from '../lib/api.ts';
 import { useTheme } from '../lib/theme.tsx';
 import { authFetch } from '../lib/firebase.ts';
 import {
@@ -186,14 +192,25 @@ export const Storefront: React.FC<StorefrontProps> = ({
 
   // Checkout state
   const [couponCode, setCouponCode] = useState('');
+  const [appliedCoupon, setAppliedCoupon] = useState<{
+    code: string;
+    discount: number;
+    message: string;
+  } | null>(null);
+  const [couponFeedback, setCouponFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [validatingCoupon, setValidatingCoupon] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState<'PIX' | 'Cartão de Crédito' | 'Cartão de Débito' | 'Boleto'>('PIX');
   const [installments, setInstallments] = useState(1);
-  const [shippingCep, setShippingCep] = useState('05417-001');
+  const [deliveryMode, setDeliveryMode] = useState<'delivery' | 'pickup'>('delivery');
+  const [shippingCep, setShippingCep] = useState('');
   const [shippingAddress, setShippingAddress] = useState('');
+  const [cepLoading, setCepLoading] = useState(false);
+  const [cepError, setCepError] = useState('');
   const [checkoutSubmitting, setCheckoutSubmitting] = useState(false);
   const [checkoutError, setCheckoutError] = useState('');
   const [createdOrder, setCreatedOrder] = useState<Order | null>(null);
   const [confirmingPay, setConfirmingPay] = useState(false);
+  const deepLinkedProductRef = useRef<string | null>(null);
 
   // Client Portal ("Minha Conta") state
   const [portalLoading, setPortalLoading] = useState(false);
@@ -344,15 +361,41 @@ export const Storefront: React.FC<StorefrontProps> = ({
 
   const kitsProducts = useMemo(() => products.filter((p) => p.productType === 'kit'), [products]);
 
+  const shippingRules = useMemo(
+    () => ({
+      standardFee: Number(websiteConfig.shippingRules?.standardFee ?? 28),
+      freeShippingMin: Number(websiteConfig.shippingRules?.freeShippingMin ?? 450),
+      allowStorePickup: websiteConfig.shippingRules?.allowStorePickup !== false,
+      storePickupLabel:
+        websiteConfig.shippingRules?.storePickupLabel || 'Retirar no balcão da gráfica (Grátis)',
+      estimatedDaysNote:
+        websiteConfig.shippingRules?.estimatedDaysNote ||
+        'Prazo médio de produção e envio: 3 a 7 dias úteis',
+    }),
+    [websiteConfig.shippingRules],
+  );
+
+  const companyDisplayName = company?.tradeName || company?.legalName || '';
+  const companyWhatsAppRaw = company?.whatsapp || company?.phone || '';
+  const floatingWhatsAppUrl = useMemo(
+    () => buildWhatsAppDirectUrl(companyWhatsAppRaw, companyDisplayName),
+    [companyWhatsAppRaw, companyDisplayName],
+  );
+
   const cartCount = cart.reduce((acc, c) => acc + c.quantity, 0);
   const cartSubtotal = cart.reduce(
     (acc, c) => acc + Number(c.product.promoPrice ?? c.product.salePrice) * c.quantity,
     0,
   );
   const hasPhysical = cart.some((c) => c.product.productType !== 'digital' && c.product.productType !== 'service');
-  const freightCost = !hasPhysical || cartSubtotal === 0 || cartSubtotal >= 450 ? 0 : 28;
-  const couponDiscount =
-    couponCode.trim().toUpperCase() === 'ARTE10' ? Number((cartSubtotal * 0.1).toFixed(2)) : 0;
+  const isStorePickup = hasPhysical && shippingRules.allowStorePickup && deliveryMode === 'pickup';
+  const qualifiesFreeShipping =
+    shippingRules.freeShippingMin > 0 && cartSubtotal >= shippingRules.freeShippingMin;
+  const freightCost =
+    !hasPhysical || cartSubtotal === 0 || isStorePickup || qualifiesFreeShipping
+      ? 0
+      : Math.max(0, shippingRules.standardFee);
+  const couponDiscount = appliedCoupon ? Math.min(cartSubtotal, appliedCoupon.discount) : 0;
   const cartTotal = Math.max(0, cartSubtotal - couponDiscount + freightCost);
 
   const openProduct = (p: Product) => {
@@ -364,6 +407,176 @@ export const Storefront: React.FC<StorefrontProps> = ({
     setPdpFileName('');
     setView('product');
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  // Auto-open product when visitor opens a deep link (?tenant=ID&produto=PRODUCT_ID)
+  useEffect(() => {
+    if (products.length === 0) return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const prodParam = params.get('produto') || params.get('product');
+      if (!prodParam || deepLinkedProductRef.current === `${tenantId}:${prodParam}`) return;
+      const numericId = Number(prodParam);
+      const found = products.find(
+        (p) =>
+          (Number.isFinite(numericId) && p.id === numericId) ||
+          p.code.toLowerCase() === prodParam.toLowerCase() ||
+          p.sku.toLowerCase() === prodParam.toLowerCase(),
+      );
+      if (found) {
+        deepLinkedProductRef.current = `${tenantId}:${prodParam}`;
+        openProduct(found);
+      }
+    } catch {
+      // Ignore malformed query string
+    }
+  }, [products, tenantId]);
+
+  // Re-validate applied coupon if subtotal changes
+  useEffect(() => {
+    if (!appliedCoupon?.code) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        const data = await apiFetch<{
+          valid: boolean;
+          code?: string;
+          discount?: number;
+          message?: string;
+        }>(
+          '/api/store/validate-coupon',
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: appliedCoupon.code, subtotal: cartSubtotal }),
+          },
+          tenantId,
+        );
+        if (cancelled) return;
+        if (data.valid && data.code) {
+          setAppliedCoupon({
+            code: data.code,
+            discount: Number(data.discount || 0),
+            message: data.message || '',
+          });
+          setCouponFeedback({ ok: true, text: data.message || 'Cupom aplicado!' });
+        } else {
+          setAppliedCoupon(null);
+          setCouponFeedback({ ok: false, text: data.message || 'Cupom não aplicável.' });
+        }
+      } catch {
+        // Keep current state on network hiccup
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [cartSubtotal, tenantId]);
+
+  const handleApplyCoupon = async (overrideCode?: string) => {
+    const codeToCheck = (overrideCode ?? couponCode).trim().toUpperCase();
+    if (!codeToCheck) {
+      setAppliedCoupon(null);
+      setCouponFeedback(null);
+      return;
+    }
+    setValidatingCoupon(true);
+    setCouponFeedback(null);
+    try {
+      const data = await apiFetch<{
+        valid: boolean;
+        code?: string;
+        discount?: number;
+        message?: string;
+        error?: string;
+      }>(
+        '/api/store/validate-coupon',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: codeToCheck, subtotal: cartSubtotal }),
+        },
+        tenantId,
+      );
+      if (data.valid && data.code) {
+        setCouponCode(data.code);
+        setAppliedCoupon({
+          code: data.code,
+          discount: Number(data.discount || 0),
+          message: data.message || '',
+        });
+        setCouponFeedback({ ok: true, text: data.message || 'Cupom aplicado!' });
+      } else {
+        setAppliedCoupon(null);
+        setCouponFeedback({ ok: false, text: data.message || data.error || 'Cupom inválido.' });
+      }
+    } catch (err: any) {
+      setAppliedCoupon(null);
+      setCouponFeedback({
+        ok: false,
+        text: err?.message || 'Não foi possível validar o cupom agora.',
+      });
+    } finally {
+      setValidatingCoupon(false);
+    }
+  };
+
+  const handleCepLookup = async (rawCep: string) => {
+    const digits = rawCep.replace(/\D/g, '');
+    if (digits.length !== 8) {
+      setCepError('Informe um CEP com 8 dígitos.');
+      return;
+    }
+    setCepLoading(true);
+    setCepError('');
+    try {
+      const data = await apiFetch<{
+        cep?: string;
+        street?: string;
+        neighborhood?: string;
+        city?: string;
+        state?: string;
+      }>(`/api/cep/${digits}`, {}, tenantId);
+      setShippingCep(data.cep || `${digits.slice(0, 5)}-${digits.slice(5)}`);
+      const parts = [
+        data.street,
+        data.neighborhood,
+        data.city && data.state ? `${data.city}/${data.state}` : data.city,
+      ].filter(Boolean);
+      if (parts.length > 0) {
+        setShippingAddress(parts.join(', ') + ' — Nº ');
+      }
+      showToast('Endereço localizado pelo CEP! Complete o número.');
+    } catch (err: any) {
+      setCepError(err?.message || 'CEP não encontrado.');
+    } finally {
+      setCepLoading(false);
+    }
+  };
+
+  const buildProductShareUrl = (product: Product): string => {
+    const base = buildTenantUrl(tenantId);
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}produto=${product.id}`;
+  };
+
+  const handleShareProduct = async (product: Product) => {
+    const url = buildProductShareUrl(product);
+    const title = `${product.name}${companyDisplayName ? ` · ${companyDisplayName}` : ''}`;
+    try {
+      if (navigator.share) {
+        await navigator.share({ title, text: `Confira ${product.name}`, url });
+        return;
+      }
+    } catch {
+      // Fall back to clipboard copy
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      showToast('Link direto do produto copiado com o ID da loja!');
+    } catch {
+      showToast(url);
+    }
   };
 
   const addToCart = (
@@ -486,10 +699,12 @@ export const Storefront: React.FC<StorefrontProps> = ({
           })),
           discount: couponDiscount,
           freight: freightCost,
-          couponCode: couponCode.trim().toUpperCase(),
+          couponCode: appliedCoupon?.code || couponCode.trim().toUpperCase(),
           paymentMethod,
           installments: paymentMethod === 'Cartão de Crédito' ? installments : 1,
-          shippingAddress: { cep: shippingCep, address: shippingAddress },
+          shippingAddress: isStorePickup
+            ? { mode: 'pickup', cep: '', address: shippingRules.storePickupLabel }
+            : { mode: 'delivery', cep: shippingCep, address: shippingAddress },
           artInstructions: customNotes,
           artFileUrl: customFile,
           idempotencyKey: `store-${user.id}-${Date.now()}`,
@@ -1426,6 +1641,35 @@ export const Storefront: React.FC<StorefrontProps> = ({
                   Comprar Agora
                 </button>
               </div>
+
+              <div className="flex flex-wrap gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => handleShareProduct(activeProduct)}
+                  className="flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 rounded-[4px] border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 py-2.5 px-3 text-xs font-semibold text-zinc-700 transition-colors cursor-pointer"
+                >
+                  <Share2 className="w-3.5 h-3.5 text-[#E74C3C]" />
+                  Compartilhar Produto
+                </button>
+                {companyWhatsAppRaw && (
+                  <a
+                    href={buildWhatsAppDirectUrl(
+                      companyWhatsAppRaw,
+                      companyDisplayName,
+                      `Olá! Tenho interesse no produto *${activeProduct.name}* (${formatCurrency(
+                        Number(activeProduct.promoPrice ?? activeProduct.salePrice),
+                        currency,
+                      )})${pdpVariation ? ` — Opção: ${pdpVariation}` : ''}.\nLink: ${buildProductShareUrl(activeProduct)}`,
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 min-w-[180px] inline-flex items-center justify-center gap-2 rounded-[4px] bg-emerald-600 hover:bg-emerald-700 py-2.5 px-3 text-xs font-semibold text-white transition-colors"
+                  >
+                    <MessageCircle className="w-3.5 h-3.5" />
+                    Tirar Dúvida no WhatsApp
+                  </a>
+                )}
+              </div>
             </div>
           </div>
         </main>
@@ -1573,23 +1817,120 @@ export const Storefront: React.FC<StorefrontProps> = ({
 
                 {hasPhysical && (
                   <div className="rounded-[6px] border border-zinc-200 bg-white p-5 space-y-3">
-                    <h2 className="text-sm font-semibold text-zinc-900">Endereço de Entrega</h2>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <input
-                        required
-                        placeholder="CEP"
-                        value={shippingCep}
-                        onChange={(e) => setShippingCep(e.target.value)}
-                        className="rounded-[4px] border border-zinc-300 px-3 py-2 text-sm font-mono-num"
-                      />
-                      <input
-                        required
-                        placeholder="Rua, número, complemento, cidade/UF"
-                        value={shippingAddress}
-                        onChange={(e) => setShippingAddress(e.target.value)}
-                        className="sm:col-span-2 rounded-[4px] border border-zinc-300 px-3 py-2 text-sm"
-                      />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-sm font-semibold text-zinc-900 flex items-center gap-2">
+                        <Truck className="w-4 h-4 text-[#E74C3C]" />
+                        Entrega & Frete
+                      </h2>
+                      <span className="text-[11px] text-zinc-500">
+                        {shippingRules.estimatedDaysNote}
+                      </span>
                     </div>
+
+                    {shippingRules.allowStorePickup && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setDeliveryMode('delivery')}
+                          className={`flex items-center justify-between gap-2 rounded-[4px] border px-3 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                            deliveryMode === 'delivery'
+                              ? 'border-[#2B323C] bg-[#2B323C] text-white'
+                              : 'border-zinc-200 bg-white text-zinc-700 hover:border-zinc-400'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <Truck className="w-3.5 h-3.5" />
+                            Entrega no Endereço
+                          </span>
+                          <span className="font-mono-num">
+                            {qualifiesFreeShipping || shippingRules.standardFee === 0
+                              ? 'Grátis'
+                              : formatCurrency(shippingRules.standardFee, currency)}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeliveryMode('pickup')}
+                          className={`flex items-center justify-between gap-2 rounded-[4px] border px-3 py-2.5 text-xs font-semibold transition-colors cursor-pointer ${
+                            deliveryMode === 'pickup'
+                              ? 'border-[#2B323C] bg-[#2B323C] text-white'
+                              : 'border-zinc-200 bg-white text-zinc-700 hover:border-zinc-400'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <Store className="w-3.5 h-3.5" />
+                            Retirar na Loja
+                          </span>
+                          <span className="font-mono-num text-emerald-400">Grátis</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {isStorePickup ? (
+                      <div className="rounded-[4px] border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-xs text-emerald-900 flex items-start gap-2">
+                        <MapPin className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                        <div>
+                          <p className="font-semibold">{shippingRules.storePickupLabel}</p>
+                          {company?.address && (
+                            <p className="text-[11px] text-emerald-800 mt-0.5">
+                              {company.address}
+                              {company.city ? ` — ${company.city}/${company.state}` : ''}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div className="flex gap-1.5">
+                            <input
+                              required
+                              placeholder="CEP (00000-000)"
+                              maxLength={9}
+                              value={shippingCep}
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                const digits = raw.replace(/\D/g, '').slice(0, 8);
+                                const formatted =
+                                  digits.length > 5 ? `${digits.slice(0, 5)}-${digits.slice(5)}` : digits;
+                                setShippingCep(formatted);
+                                setCepError('');
+                                if (digits.length === 8) {
+                                  void handleCepLookup(digits);
+                                }
+                              }}
+                              className="w-full min-w-0 rounded-[4px] border border-zinc-300 px-3 py-2 text-sm font-mono-num"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleCepLookup(shippingCep)}
+                              disabled={cepLoading}
+                              title="Buscar endereço pelo CEP"
+                              className="shrink-0 rounded-[4px] border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 px-2.5 text-xs font-semibold text-zinc-700 cursor-pointer disabled:opacity-50"
+                            >
+                              {cepLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'CEP'}
+                            </button>
+                          </div>
+                          <input
+                            required
+                            placeholder="Rua, número, bairro, cidade/UF"
+                            value={shippingAddress}
+                            onChange={(e) => setShippingAddress(e.target.value)}
+                            className="sm:col-span-2 rounded-[4px] border border-zinc-300 px-3 py-2 text-sm"
+                          />
+                        </div>
+                        {cepError && <p className="text-[11px] text-red-600">{cepError}</p>}
+                        {shippingRules.freeShippingMin > 0 && !qualifiesFreeShipping && (
+                          <p className="text-[11px] text-zinc-500">
+                            Faltam{' '}
+                            <strong className="font-mono-num text-zinc-800">
+                              {formatCurrency(shippingRules.freeShippingMin - cartSubtotal, currency)}
+                            </strong>{' '}
+                            para ganhar <strong>Frete Grátis</strong>!
+                          </p>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1679,13 +2020,58 @@ export const Storefront: React.FC<StorefrontProps> = ({
                   ))}
                 </div>
 
-                <div className="flex gap-2 pt-2">
-                  <input
-                    placeholder="Cupom (use ARTE10)"
-                    value={couponCode}
-                    onChange={(e) => setCouponCode(e.target.value)}
-                    className="flex-1 rounded-[4px] border border-zinc-300 px-3 py-2 text-xs uppercase"
-                  />
+                <div className="space-y-1.5 pt-2">
+                  <div className="flex gap-2">
+                    <input
+                      placeholder="Código do cupom promocional"
+                      value={couponCode}
+                      onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void handleApplyCoupon();
+                        }
+                      }}
+                      className="flex-1 rounded-[4px] border border-zinc-300 px-3 py-2 text-xs font-mono-num uppercase"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleApplyCoupon()}
+                      disabled={validatingCoupon || !couponCode.trim()}
+                      className="inline-flex items-center gap-1.5 rounded-[4px] bg-[#2B323C] hover:bg-[#1F242D] px-3 py-2 text-xs font-semibold text-white transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {validatingCoupon ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Tag className="w-3.5 h-3.5" />
+                      )}
+                      Aplicar
+                    </button>
+                  </div>
+                  {couponFeedback && (
+                    <div className="flex items-center justify-between gap-2">
+                      <p
+                        className={`text-[11px] font-medium ${
+                          couponFeedback.ok ? 'text-emerald-700' : 'text-red-600'
+                        }`}
+                      >
+                        {couponFeedback.text}
+                      </p>
+                      {appliedCoupon && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAppliedCoupon(null);
+                            setCouponCode('');
+                            setCouponFeedback(null);
+                          }}
+                          className="text-[11px] text-zinc-500 hover:text-red-600 underline cursor-pointer"
+                        >
+                          Remover
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-1.5 border-t border-zinc-100 pt-3 text-xs font-mono-num">
@@ -1695,12 +2081,12 @@ export const Storefront: React.FC<StorefrontProps> = ({
                   </div>
                   {couponDiscount > 0 && (
                     <div className="flex justify-between text-emerald-700">
-                      <span>Desconto Cupom</span>
+                      <span>Cupom ({appliedCoupon?.code})</span>
                       <span>- {formatCurrency(couponDiscount, currency)}</span>
                     </div>
                   )}
                   <div className="flex justify-between text-zinc-600">
-                    <span>Frete</span>
+                    <span>{isStorePickup ? 'Retirada na Loja' : 'Frete'}</span>
                     <span>{freightCost === 0 ? 'Grátis' : formatCurrency(freightCost, currency)}</span>
                   </div>
                   <div className="flex justify-between text-base font-extrabold text-[#1F242D] pt-2 border-t border-zinc-100">
@@ -2279,9 +2665,18 @@ export const Storefront: React.FC<StorefrontProps> = ({
 
             {cart.length > 0 && (
               <div className="p-5 border-t border-zinc-200 bg-[#F6F7F9] space-y-3">
-                {hasPhysical && cartSubtotal < 450 && (
+                {hasPhysical && shippingRules.freeShippingMin > 0 && cartSubtotal < shippingRules.freeShippingMin && (
                   <p className="text-[11px] text-zinc-600">
-                    Faltam <strong className="font-mono-num text-[#2B323C]">{formatCurrency(450 - cartSubtotal, currency)}</strong> para <strong>Frete Grátis</strong>!
+                    Faltam{' '}
+                    <strong className="font-mono-num text-[#2B323C]">
+                      {formatCurrency(shippingRules.freeShippingMin - cartSubtotal, currency)}
+                    </strong>{' '}
+                    para <strong>Frete Grátis</strong>!
+                  </p>
+                )}
+                {hasPhysical && qualifiesFreeShipping && (
+                  <p className="text-[11px] font-semibold text-emerald-700">
+                    Parabéns! Você ganhou Frete Grátis neste pedido.
                   </p>
                 )}
                 <div className="flex justify-between text-sm font-mono-num">
@@ -2603,6 +2998,21 @@ export const Storefront: React.FC<StorefrontProps> = ({
           </div>
         </div>
       </footer>
+
+      {/* Floating WhatsApp Direct Contact CTA */}
+      {floatingWhatsAppUrl && !cartOpen && (
+        <a
+          href={floatingWhatsAppUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          title={`Falar com ${companyDisplayName || 'atendimento'} no WhatsApp`}
+          aria-label="Fale conosco no WhatsApp"
+          className="fixed bottom-16 md:bottom-5 right-4 md:right-5 z-30 inline-flex items-center gap-2 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-3 shadow-lg shadow-emerald-900/25 transition-all hover:scale-105"
+        >
+          <MessageCircle className="w-5 h-5 shrink-0" />
+          <span className="hidden sm:inline text-xs font-bold tracking-wide">WhatsApp</span>
+        </a>
+      )}
     </div>
   );
 };

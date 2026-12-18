@@ -380,6 +380,24 @@ export interface HeroSlideConfig {
   active?: boolean;
 }
 
+export interface StoreCoupon {
+  id: string;
+  code: string;
+  discountType: 'percent' | 'fixed';
+  value: number;
+  minSubtotal?: number;
+  expiresAt?: string;
+  active: boolean;
+}
+
+export interface ShippingRulesConfig {
+  standardFee: number;
+  freeShippingMin: number;
+  allowStorePickup: boolean;
+  storePickupLabel?: string;
+  estimatedDaysNote?: string;
+}
+
 export interface WebsiteConfig {
   announcementText?: string;
   showcaseTitle?: string;
@@ -392,6 +410,8 @@ export interface WebsiteConfig {
   showHeroSlider?: boolean;
   showBenefitsBar?: boolean;
   heroSlides?: HeroSlideConfig[];
+  shippingRules?: ShippingRulesConfig;
+  coupons?: StoreCoupon[];
 }
 
 export interface InboxAttachment {

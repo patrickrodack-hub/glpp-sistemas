@@ -22,6 +22,7 @@ interface CloudSnapshot {
   sizeKb: number;
   recordCount: number;
   type: 'manual' | 'automatic' | 'cloud';
+  hasFullPayload?: boolean;
 }
 
 export const BackupModule: React.FC<{ company: Company | null; tenantId: number }> = ({
@@ -104,15 +105,33 @@ export const BackupModule: React.FC<{ company: Company | null; tenantId: number 
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Falha ao restaurar dados do backup.');
 
-      setMsg({ type: 'ok', text: 'Backup físico restaurado com sucesso! Recarregando dados...' });
+      const restoredSummary = formatRestoredSummary(json.restored);
+      setMsg({
+        type: 'ok',
+        text: `Backup completo restaurado com sucesso! ${restoredSummary} Recarregando...`,
+      });
       await loadData();
-      window.setTimeout(() => window.location.reload(), 1500);
+      window.setTimeout(() => window.location.reload(), 1800);
     } catch (err: any) {
       setMsg({ type: 'err', text: err.message || 'Arquivo de backup inválido ou corrompido.' });
     } finally {
       setBusy(false);
       e.target.value = '';
     }
+  };
+
+  const formatRestoredSummary = (r?: Record<string, any>) => {
+    if (!r || typeof r !== 'object') return '';
+    const parts: string[] = [];
+    if (r.products) parts.push(`${r.products} prod.`);
+    if (r.customers) parts.push(`${r.customers} clientes`);
+    if (r.orders) parts.push(`${r.orders} pedidos`);
+    if (r.quotes) parts.push(`${r.quotes} orçam.`);
+    if (r.rawMaterials) parts.push(`${r.rawMaterials} insumos`);
+    if (r.suppliers) parts.push(`${r.suppliers} fornec.`);
+    if (r.financialTransactions) parts.push(`${r.financialTransactions} lanç. financ.`);
+    if (r.productionOrders) parts.push(`${r.productionOrders} OPs`);
+    return parts.length > 0 ? `(${parts.join(', ')})` : '(dados da empresa sincronizados)';
   };
 
   const handleCreateCloudSnapshot = async () => {
@@ -126,7 +145,10 @@ export const BackupModule: React.FC<{ company: Company | null; tenantId: number 
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Erro ao criar snapshot na nuvem.');
-      setMsg({ type: 'ok', text: 'Snapshot na nuvem criado com sucesso!' });
+      setMsg({
+        type: 'ok',
+        text: `Snapshot completo salvo na nuvem (${json.recordCount ?? 0} registros · ${json.sizeKb ?? 1} KB)!`,
+      });
       await loadData();
     } catch (err: any) {
       setMsg({ type: 'err', text: err.message || 'Erro ao criar snapshot.' });
@@ -135,8 +157,36 @@ export const BackupModule: React.FC<{ company: Company | null; tenantId: number 
     }
   };
 
+  const handleDownloadCloudSnapshot = async (snapshot: CloudSnapshot) => {
+    setBusy(true);
+    setMsg(null);
+    try {
+      const res = await authFetch(`/api/backup/snapshots/${snapshot.id}/download`, {
+        headers: { 'x-tenant-id': String(tenantId) },
+      });
+      if (!res.ok) {
+        const errJson = await res.json().catch(() => ({}));
+        throw new Error(errJson.error || 'Falha ao baixar snapshot.');
+      }
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `snapshot-${snapshot.id}-tenant-${tenantId}.json`;
+      document.body.appendChild(a);
+      a.click();
+      window.URL.revokeObjectURL(url);
+      a.remove();
+      setMsg({ type: 'ok', text: `Snapshot "${snapshot.name}" baixado (.json) com sucesso!` });
+    } catch (err: any) {
+      setMsg({ type: 'err', text: err.message || 'Erro ao baixar snapshot da nuvem.' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleRestoreCloudSnapshot = async (snapshotId: string) => {
-    if (!window.confirm('Restaurar este snapshot da nuvem? Os dados atuais serão atualizados.')) return;
+    if (!window.confirm('Restaurar este snapshot completo da nuvem? Os registros faltantes e configurações serão restaurados.')) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -146,8 +196,12 @@ export const BackupModule: React.FC<{ company: Company | null; tenantId: number 
       });
       const json = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(json.error || 'Erro ao restaurar snapshot.');
-      setMsg({ type: 'ok', text: 'Snapshot restaurado com sucesso! Recarregando...' });
-      window.setTimeout(() => window.location.reload(), 1500);
+      const restoredSummary = formatRestoredSummary(json.restored);
+      setMsg({
+        type: 'ok',
+        text: `Snapshot na nuvem restaurado integralmente! ${restoredSummary} Recarregando...`,
+      });
+      window.setTimeout(() => window.location.reload(), 1800);
     } catch (err: any) {
       setMsg({ type: 'err', text: err.message || 'Erro ao restaurar snapshot da nuvem.' });
     } finally {
@@ -332,15 +386,26 @@ export const BackupModule: React.FC<{ company: Company | null; tenantId: number 
                     <td className="py-3 px-4 font-mono-num text-zinc-700">{s.recordCount} itens</td>
                     <td className="py-3 px-4 font-mono-num text-zinc-600">{s.sizeKb} KB</td>
                     <td className="py-3 px-4 text-right">
-                      <button
-                        type="button"
-                        onClick={() => handleRestoreCloudSnapshot(s.id)}
-                        disabled={busy}
-                        className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 px-3 py-1.5 text-xs font-semibold text-zinc-700 cursor-pointer shadow-xs"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5 text-blue-600" />
-                        Restaurar
-                      </button>
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadCloudSnapshot(s)}
+                          disabled={busy}
+                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 px-2.5 py-1.5 text-xs font-semibold text-zinc-700 cursor-pointer shadow-xs disabled:opacity-50"
+                        >
+                          <Download className="w-3.5 h-3.5 text-emerald-700" />
+                          Baixar (.json)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRestoreCloudSnapshot(s.id)}
+                          disabled={busy}
+                          className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 px-2.5 py-1.5 text-xs font-semibold text-zinc-700 cursor-pointer shadow-xs disabled:opacity-50"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5 text-blue-600" />
+                          Restaurar
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 ))

@@ -9,10 +9,12 @@ import {
   RotateCcw,
   Save,
   Sparkles,
+  Tag,
   Trash2,
+  Truck,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import type { Company, HeroSlideConfig, WebsiteConfig } from '../../types';
+import type { Company, HeroSlideConfig, StoreCoupon, WebsiteConfig } from '../../types';
 import {
   DEFAULT_HERO_SLIDES,
   parseWebsiteConfig,
@@ -35,8 +37,26 @@ const DEFAULT_CONFIG: WebsiteConfig = {
   heroAutoplaySeconds: 6,
   heroAnimationStyle: 'kenburns',
   showHeroSlider: true,
-  showBenefitsBar: true,
+  showBenefitsBar: false,
   heroSlides: DEFAULT_HERO_SLIDES,
+  shippingRules: {
+    standardFee: 28,
+    freeShippingMin: 450,
+    allowStorePickup: true,
+    storePickupLabel: 'Retirar na Loja / Balcão (Grátis)',
+    estimatedDaysNote: 'Envio pelos Correios ou Transportadora em todo o Brasil',
+  },
+  coupons: [
+    {
+      id: 'default-arte10',
+      code: 'ARTE10',
+      discountType: 'percent',
+      value: 10,
+      minSubtotal: 0,
+      expiresAt: '',
+      active: true,
+    },
+  ],
 };
 
 function createEmptySlide(index: number): HeroSlideConfig {
@@ -71,6 +91,14 @@ export const WebsiteBuilderModule: React.FC<WebsiteBuilderModuleProps> = ({
     return {
       ...DEFAULT_CONFIG,
       ...parsed,
+      shippingRules: {
+        ...DEFAULT_CONFIG.shippingRules!,
+        ...(parsed.shippingRules || {}),
+      },
+      coupons:
+        Array.isArray(parsed.coupons)
+          ? parsed.coupons
+          : DEFAULT_CONFIG.coupons,
       heroSlides:
         Array.isArray(parsed.heroSlides) && parsed.heroSlides.length > 0
           ? parsed.heroSlides
@@ -82,11 +110,45 @@ export const WebsiteBuilderModule: React.FC<WebsiteBuilderModuleProps> = ({
   const [selectedSlideIdx, setSelectedSlideIdx] = useState(0);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+  const [newCoupon, setNewCoupon] = useState({
+    code: '',
+    discountType: 'percent' as 'percent' | 'fixed',
+    value: 10,
+    minSubtotal: 0,
+    expiresAt: '',
+  });
 
   useEffect(() => {
     setConfig(initialConfig);
     setSelectedSlideIdx(0);
   }, [initialConfig]);
+
+  const shippingRules = config.shippingRules || DEFAULT_CONFIG.shippingRules!;
+  const coupons = config.coupons || [];
+
+  const handleAddCoupon = () => {
+    const cleanCode = newCoupon.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+    if (!cleanCode) {
+      setFeedback({ type: 'err', text: 'Informe um código válido para o cupom (ex.: PROMO15).' });
+      return;
+    }
+    if (coupons.some((c) => c.code.toUpperCase() === cleanCode)) {
+      setFeedback({ type: 'err', text: `O cupom "${cleanCode}" já está cadastrado.` });
+      return;
+    }
+    const created: StoreCoupon = {
+      id: `cpn-${Date.now().toString(36)}`,
+      code: cleanCode,
+      discountType: newCoupon.discountType,
+      value: Math.max(0.01, Number(newCoupon.value || 0)),
+      minSubtotal: Math.max(0, Number(newCoupon.minSubtotal || 0)),
+      expiresAt: newCoupon.expiresAt || '',
+      active: true,
+    };
+    setConfig((prev) => ({ ...prev, coupons: [...(prev.coupons || []), created] }));
+    setNewCoupon({ code: '', discountType: 'percent', value: 10, minSubtotal: 0, expiresAt: '' });
+    setFeedback({ type: 'ok', text: `Cupom ${cleanCode} adicionado. Clique em "Salvar e Publicar na Loja".` });
+  };
 
   const slides = config.heroSlides || DEFAULT_HERO_SLIDES;
   const activeSlide = slides[selectedSlideIdx] || slides[0];
@@ -699,6 +761,236 @@ export const WebsiteBuilderModule: React.FC<WebsiteBuilderModuleProps> = ({
                   className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-white"
                 />
               </div>
+            </div>
+          </div>
+
+          {/* Shipping Rules & Promotional Coupons (Per-Tenant SaaS Checkout Rules) */}
+          <div className="erp-glass-card rounded-2xl p-5 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/70 pb-3 dark:border-slate-700/70">
+              <div className="flex items-center gap-2">
+                <Truck className="w-4 h-4 text-emerald-600" />
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Regras de Frete & Cupons Promocionais da Loja
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Configuração exclusiva deste ID SaaS: aplicada automaticamente no checkout da loja virtual.
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            {/* Shipping rules grid */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                  Frete Padrão (R$)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  value={shippingRules.standardFee}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      shippingRules: {
+                        ...shippingRules,
+                        standardFee: Math.max(0, Number(e.target.value)),
+                      },
+                    }))
+                  }
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono-num dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                  Frete Grátis acima de (R$)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  step="1"
+                  value={shippingRules.freeShippingMin}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      shippingRules: {
+                        ...shippingRules,
+                        freeShippingMin: Math.max(0, Number(e.target.value)),
+                      },
+                    }))
+                  }
+                  placeholder="0 = desativado"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono-num dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+              </div>
+              <div className="flex flex-col justify-end">
+                <label className="flex items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 cursor-pointer dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={shippingRules.allowStorePickup !== false}
+                    onChange={(e) =>
+                      setConfig((prev) => ({
+                        ...prev,
+                        shippingRules: {
+                          ...shippingRules,
+                          allowStorePickup: e.target.checked,
+                        },
+                      }))
+                    }
+                    className="rounded"
+                  />
+                  Permitir Retirada na Loja (Grátis)
+                </label>
+              </div>
+              <div className="sm:col-span-3">
+                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-200 mb-1">
+                  Observação de Entrega no Checkout (opcional)
+                </label>
+                <input
+                  type="text"
+                  value={shippingRules.estimatedDaysNote || ''}
+                  onChange={(e) =>
+                    setConfig((prev) => ({
+                      ...prev,
+                      shippingRules: {
+                        ...shippingRules,
+                        estimatedDaysNote: e.target.value,
+                      },
+                    }))
+                  }
+                  placeholder="Ex.: Envio em até 2 dias úteis após aprovação da arte"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+              </div>
+            </div>
+
+            {/* Coupons manager */}
+            <div className="border-t border-slate-200/70 pt-4 space-y-3 dark:border-slate-700/70">
+              <div className="flex items-center gap-2">
+                <Tag className="w-4 h-4 text-indigo-600" />
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-200">
+                  Cupons de Desconto ({coupons.length})
+                </h4>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-6 gap-2">
+                <input
+                  type="text"
+                  placeholder="Código (ex.: VIP15)"
+                  value={newCoupon.code}
+                  onChange={(e) => setNewCoupon({ ...newCoupon, code: e.target.value.toUpperCase() })}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs uppercase font-mono-num dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+                <select
+                  value={newCoupon.discountType}
+                  onChange={(e) =>
+                    setNewCoupon({ ...newCoupon, discountType: e.target.value as 'percent' | 'fixed' })
+                  }
+                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                >
+                  <option value="percent">% Desconto</option>
+                  <option value="fixed">R$ Fixo</option>
+                </select>
+                <input
+                  type="number"
+                  min={0.01}
+                  step="0.01"
+                  placeholder="Valor"
+                  value={newCoupon.value}
+                  onChange={(e) => setNewCoupon({ ...newCoupon, value: Number(e.target.value) })}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono-num dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+                <input
+                  type="number"
+                  min={0}
+                  step="1"
+                  placeholder="Pedido mín. R$"
+                  value={newCoupon.minSubtotal}
+                  onChange={(e) => setNewCoupon({ ...newCoupon, minSubtotal: Number(e.target.value) })}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-mono-num dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+                <input
+                  type="date"
+                  title="Validade (opcional)"
+                  value={newCoupon.expiresAt}
+                  onChange={(e) => setNewCoupon({ ...newCoupon, expiresAt: e.target.value })}
+                  className="rounded-xl border border-slate-200 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCoupon}
+                  className="inline-flex items-center justify-center gap-1 rounded-xl bg-slate-900 hover:bg-slate-800 px-3 py-2 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Adicionar
+                </button>
+              </div>
+
+              {coupons.length > 0 && (
+                <div className="divide-y divide-slate-200/70 rounded-xl border border-slate-200/80 bg-white/80 dark:divide-slate-700 dark:border-slate-700 dark:bg-slate-900/50">
+                  {coupons.map((cpn) => (
+                    <div
+                      key={cpn.id}
+                      className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="rounded bg-indigo-50 px-2 py-0.5 font-mono-num font-bold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                          {cpn.code}
+                        </span>
+                        <span className="font-semibold text-slate-800 dark:text-slate-100">
+                          {cpn.discountType === 'percent'
+                            ? `${cpn.value}% OFF`
+                            : `R$ ${Number(cpn.value).toFixed(2)} OFF`}
+                        </span>
+                        {cpn.minSubtotal && cpn.minSubtotal > 0 ? (
+                          <span className="text-[11px] text-slate-500">
+                            · Mín. R$ {Number(cpn.minSubtotal).toFixed(2)}
+                          </span>
+                        ) : null}
+                        {cpn.expiresAt ? (
+                          <span className="text-[11px] text-slate-500">
+                            · Validade: {cpn.expiresAt}
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfig((prev) => ({
+                              ...prev,
+                              coupons: (prev.coupons || []).map((x) =>
+                                x.id === cpn.id ? { ...x, active: !x.active } : x,
+                              ),
+                            }))
+                          }
+                          className={`rounded-lg px-2 py-1 text-[11px] font-semibold cursor-pointer ${
+                            cpn.active
+                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300'
+                              : 'bg-slate-100 text-slate-500 dark:bg-slate-800'
+                          }`}
+                        >
+                          {cpn.active ? 'Ativo' : 'Pausado'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setConfig((prev) => ({
+                              ...prev,
+                              coupons: (prev.coupons || []).filter((x) => x.id !== cpn.id),
+                            }))
+                          }
+                          className="rounded-lg p-1 text-rose-500 hover:bg-rose-50 cursor-pointer"
+                          title="Excluir cupom"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         </div>

@@ -3,7 +3,9 @@ import {
   ArrowRight,
   CheckCircle2,
   FileDown,
+  FileSpreadsheet,
   History,
+  Pencil,
   Plus,
   Printer,
   QrCode,
@@ -20,7 +22,9 @@ import {
   PRODUCTION_STAGES,
 } from '../../lib/format.ts';
 import {
+  exportToExcel,
   generateOrderPdf,
+  generateProductionOrderPdf,
   generatePurchaseOrderPdf,
   generateQuotePdf,
   generateSalesReceiptPdf,
@@ -48,8 +52,9 @@ export const CustomersModule: React.FC<{ company: Company | null; tenantId: numb
 }) => {
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [showForm, setShowForm] = useState(false);
+  const [editingCustomerId, setEditingCustomerId] = useState<number | null>(null);
   const [historyModal, setHistoryModal] = useState<{ customer: Customer; data: any } | null>(null);
-  const [form, setForm] = useState({
+  const emptyCustomerForm = {
     name: '',
     document: '',
     phone: '',
@@ -64,7 +69,8 @@ export const CustomersModule: React.FC<{ company: Company | null; tenantId: numb
     paymentTerms: 'PIX / Cartão',
     authorizedDiscount: 5,
     notes: '',
-  });
+  };
+  const [form, setForm] = useState(emptyCustomerForm);
 
   const load = async () => {
     const res = await authFetch('/api/customers', { headers: { 'x-tenant-id': String(tenantId) } });
@@ -75,15 +81,46 @@ export const CustomersModule: React.FC<{ company: Company | null; tenantId: numb
     load();
   }, [tenantId]);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const openNewCustomer = () => {
+    setEditingCustomerId(null);
+    setForm(emptyCustomerForm);
+    setShowForm(true);
+  };
+
+  const openEditCustomer = (c: Customer) => {
+    setEditingCustomerId(c.id);
+    setForm({
+      name: c.name || '',
+      document: c.document || '',
+      phone: c.phone || '',
+      whatsapp: c.whatsapp || c.phone || '',
+      email: c.email || '',
+      address: c.address || '',
+      cep: c.cep || '',
+      city: c.city || '',
+      state: c.state || '',
+      customerGroup: c.customerGroup || 'Varejo',
+      creditLimit: Number(c.creditLimit || 0),
+      paymentTerms: c.paymentTerms || 'PIX / Cartão',
+      authorizedDiscount: Number(c.authorizedDiscount || 0),
+      notes: c.notes || '',
+    });
+    setShowForm(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('/api/customers', {
-      method: 'POST',
+    const url = editingCustomerId ? `/api/customers/${editingCustomerId}` : '/api/customers';
+    const method = editingCustomerId ? 'PUT' : 'POST';
+    const res = await authFetch(url, {
+      method,
       headers: { 'x-tenant-id': String(tenantId) },
       body: JSON.stringify(form),
     });
     if (res.ok) {
       setShowForm(false);
+      setEditingCustomerId(null);
+      setForm(emptyCustomerForm);
       await load();
     }
   };
@@ -99,25 +136,67 @@ export const CustomersModule: React.FC<{ company: Company | null; tenantId: numb
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-zinc-900">Cadastro de Clientes</h1>
           <p className="text-sm text-zinc-500">
             Clientes cadastrados na Loja Virtual entram automaticamente aqui com histórico unificado.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowForm(!showForm)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" />
-          Novo Cliente
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={customers.length === 0}
+            onClick={() =>
+              exportToExcel(
+                `clientes-${new Date().toISOString().slice(0, 10)}`,
+                customers.map((c) => ({
+                  Codigo: c.code,
+                  Nome: c.name,
+                  Documento: c.document,
+                  Email: c.email,
+                  WhatsApp: c.whatsapp || c.phone,
+                  Cidade: c.city,
+                  UF: c.state,
+                  Grupo: c.customerGroup,
+                  LimiteCredito: c.creditLimit,
+                  Condicao: c.paymentTerms,
+                })),
+              )
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer whitespace-nowrap disabled:opacity-50"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+            Exportar Excel
+          </button>
+          <button
+            type="button"
+            onClick={openNewCustomer}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            Novo Cliente
+          </button>
+        </div>
       </div>
 
       {showForm && (
-        <form onSubmit={handleCreate} className="rounded-xl border border-zinc-200 bg-white p-5 grid grid-cols-1 md:grid-cols-3 gap-3">
+        <form onSubmit={handleSave} className="rounded-xl border border-zinc-200 bg-white p-5 grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="md:col-span-3 flex items-center justify-between border-b border-zinc-100 pb-2">
+            <h2 className="text-sm font-semibold text-zinc-900">
+              {editingCustomerId ? 'Editar Cliente' : 'Cadastrar Novo Cliente'}
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                setShowForm(false);
+                setEditingCustomerId(null);
+              }}
+              className="text-xs text-zinc-500 hover:text-zinc-900 cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
           <input required placeholder="Nome completo ou Razão Social *" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
           <input placeholder="CPF ou CNPJ" value={form.document} onChange={(e) => setForm({ ...form, document: e.target.value })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
           <input placeholder="E-mail" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
@@ -132,8 +211,19 @@ export const CustomersModule: React.FC<{ company: Company | null; tenantId: numb
           <input placeholder="Endereço completo" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} className="md:col-span-2 rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
           <input type="number" placeholder="Limite de crédito" value={form.creditLimit} onChange={(e) => setForm({ ...form, creditLimit: Number(e.target.value) })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-mono-num" />
           <div className="md:col-span-3 flex justify-end gap-2">
-            <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 text-xs text-zinc-600 cursor-pointer">Cancelar</button>
-            <button type="submit" className="rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white cursor-pointer">Salvar Cliente</button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowForm(false);
+                setEditingCustomerId(null);
+              }}
+              className="px-4 py-2 text-xs text-zinc-600 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button type="submit" className="rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white cursor-pointer">
+              {editingCustomerId ? 'Atualizar Cliente' : 'Salvar Cliente'}
+            </button>
           </div>
         </form>
       )}
@@ -146,7 +236,7 @@ export const CustomersModule: React.FC<{ company: Company | null; tenantId: numb
               <th className="py-3 px-4">Contato</th>
               <th className="py-3 px-4">Grupo · Condição</th>
               <th className="py-3 px-4 text-right">Limite Crédito</th>
-              <th className="py-3 px-4 text-right">Histórico</th>
+              <th className="py-3 px-4 text-right">Ações</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100 text-sm">
@@ -169,14 +259,24 @@ export const CustomersModule: React.FC<{ company: Company | null; tenantId: numb
                   {formatCurrency(c.creditLimit, company?.currency)}
                 </td>
                 <td className="py-3 px-4 text-right">
-                  <button
-                    type="button"
-                    onClick={() => openHistory(c)}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 hover:text-zinc-900 underline underline-offset-4 cursor-pointer"
-                  >
-                    <History className="w-3.5 h-3.5" />
-                    Consultar
-                  </button>
+                  <div className="inline-flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => openEditCustomer(c)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 hover:text-zinc-900 underline underline-offset-4 cursor-pointer"
+                    >
+                      <Pencil className="w-3 h-3" />
+                      Editar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openHistory(c)}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 hover:text-zinc-900 underline underline-offset-4 cursor-pointer"
+                    >
+                      <History className="w-3.5 h-3.5" />
+                      Histórico
+                    </button>
+                  </div>
                 </td>
               </tr>
             ))}
@@ -245,7 +345,8 @@ export const CustomersModule: React.FC<{ company: Company | null; tenantId: numb
 export const SuppliersModule: React.FC<{ tenantId: number }> = ({ tenantId }) => {
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [showForm, setShowForm] = useState(false);
-  const [form, setForm] = useState({
+  const [editingSupplierId, setEditingSupplierId] = useState<number | null>(null);
+  const emptySupplierForm = {
     legalName: '',
     tradeName: '',
     cnpj: '',
@@ -255,7 +356,8 @@ export const SuppliersModule: React.FC<{ tenantId: number }> = ({ tenantId }) =>
     suppliedProductsText: '',
     paymentTerms: '30 dias',
     leadTimeDays: 5,
-  });
+  };
+  const [form, setForm] = useState(emptySupplierForm);
 
   const load = async () => {
     const res = await authFetch('/api/suppliers', { headers: { 'x-tenant-id': String(tenantId) } });
@@ -266,15 +368,41 @@ export const SuppliersModule: React.FC<{ tenantId: number }> = ({ tenantId }) =>
     load();
   }, [tenantId]);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const openNewSupplier = () => {
+    setEditingSupplierId(null);
+    setForm(emptySupplierForm);
+    setShowForm(true);
+  };
+
+  const openEditSupplier = (s: Supplier) => {
+    setEditingSupplierId(s.id);
+    setForm({
+      legalName: s.legalName || '',
+      tradeName: s.tradeName || '',
+      cnpj: s.cnpj || '',
+      email: s.email || '',
+      whatsapp: s.whatsapp || s.phone || '',
+      commercialContact: s.commercialContact || '',
+      suppliedProductsText: s.suppliedProductsText || '',
+      paymentTerms: s.paymentTerms || '30 dias',
+      leadTimeDays: Number(s.leadTimeDays || 5),
+    });
+    setShowForm(true);
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('/api/suppliers', {
-      method: 'POST',
+    const url = editingSupplierId ? `/api/suppliers/${editingSupplierId}` : '/api/suppliers';
+    const method = editingSupplierId ? 'PUT' : 'POST';
+    const res = await authFetch(url, {
+      method,
       headers: { 'x-tenant-id': String(tenantId) },
       body: JSON.stringify(form),
     });
     if (res.ok) {
       setShowForm(false);
+      setEditingSupplierId(null);
+      setForm(emptySupplierForm);
       await load();
     }
   };
@@ -290,7 +418,7 @@ export const SuppliersModule: React.FC<{ tenantId: number }> = ({ tenantId }) =>
         </div>
         <button
           type="button"
-          onClick={() => setShowForm(!showForm)}
+          onClick={openNewSupplier}
           className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white cursor-pointer"
         >
           <Plus className="w-4 h-4" />
@@ -299,7 +427,22 @@ export const SuppliersModule: React.FC<{ tenantId: number }> = ({ tenantId }) =>
       </div>
 
       {showForm && (
-        <form onSubmit={handleCreate} className="rounded-xl border border-zinc-200 bg-white p-5 grid grid-cols-1 md:grid-cols-3 gap-3">
+        <form onSubmit={handleSave} className="rounded-xl border border-zinc-200 bg-white p-5 grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="md:col-span-3 flex items-center justify-between border-b border-zinc-100 pb-2">
+            <h2 className="text-sm font-semibold text-zinc-900">
+              {editingSupplierId ? 'Editar Fornecedor' : 'Cadastrar Novo Fornecedor'}
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                setShowForm(false);
+                setEditingSupplierId(null);
+              }}
+              className="text-xs text-zinc-500 hover:text-zinc-900 cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
           <input required placeholder="Razão Social *" value={form.legalName} onChange={(e) => setForm({ ...form, legalName: e.target.value })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
           <input required placeholder="Nome Fantasia *" value={form.tradeName} onChange={(e) => setForm({ ...form, tradeName: e.target.value })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
           <input placeholder="CNPJ" value={form.cnpj} onChange={(e) => setForm({ ...form, cnpj: e.target.value })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
@@ -309,8 +452,19 @@ export const SuppliersModule: React.FC<{ tenantId: number }> = ({ tenantId }) =>
           <input placeholder="Insumos fornecidos" value={form.suppliedProductsText} onChange={(e) => setForm({ ...form, suppliedProductsText: e.target.value })} className="md:col-span-2 rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
           <input type="number" placeholder="Prazo entrega (dias)" value={form.leadTimeDays} onChange={(e) => setForm({ ...form, leadTimeDays: Number(e.target.value) })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-mono-num" />
           <div className="md:col-span-3 flex justify-end gap-2">
-            <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 text-xs text-zinc-600 cursor-pointer">Cancelar</button>
-            <button type="submit" className="rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white cursor-pointer">Salvar Fornecedor</button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowForm(false);
+                setEditingSupplierId(null);
+              }}
+              className="px-4 py-2 text-xs text-zinc-600 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button type="submit" className="rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white cursor-pointer">
+              {editingSupplierId ? 'Atualizar Fornecedor' : 'Salvar Fornecedor'}
+            </button>
           </div>
         </form>
       )}
@@ -323,11 +477,12 @@ export const SuppliersModule: React.FC<{ tenantId: number }> = ({ tenantId }) =>
               <th className="py-3 px-4">Contato</th>
               <th className="py-3 px-4">Produtos Fornecidos</th>
               <th className="py-3 px-4 text-right">Condição · Prazo</th>
+              <th className="py-3 px-4 text-right">Ações</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-100 text-sm">
             {suppliers.map((s) => (
-              <tr key={s.id}>
+              <tr key={s.id} className="hover:bg-zinc-50/70">
                 <td className="py-3 px-4">
                   <p className="font-medium text-zinc-900">{s.tradeName}</p>
                   <p className="text-xs text-zinc-500 font-mono-num">{s.code} · {s.cnpj}</p>
@@ -339,6 +494,16 @@ export const SuppliersModule: React.FC<{ tenantId: number }> = ({ tenantId }) =>
                 <td className="py-3 px-4 text-xs text-zinc-600 max-w-xs">{s.suppliedProductsText}</td>
                 <td className="py-3 px-4 text-right text-xs text-zinc-700 font-mono-num">
                   {s.paymentTerms} · {s.leadTimeDays}d
+                </td>
+                <td className="py-3 px-4 text-right">
+                  <button
+                    type="button"
+                    onClick={() => openEditSupplier(s)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 hover:text-zinc-900 underline underline-offset-4 cursor-pointer"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    Editar
+                  </button>
                 </td>
               </tr>
             ))}
@@ -733,11 +898,41 @@ export const SalesOrdersModule: React.FC<{ company: Company | null; tenantId: nu
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-zinc-900">Pedidos de Venda</h1>
-        <p className="text-sm text-zinc-500">
-          Todas as vendas da Loja Virtual, Orçamentos convertidos e lançamentos do ERP em um único fluxo.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-zinc-900">Pedidos de Venda</h1>
+          <p className="text-sm text-zinc-500">
+            Todas as vendas da Loja Virtual, Orçamentos convertidos e lançamentos do ERP em um único fluxo.
+          </p>
+        </div>
+        <button
+          type="button"
+          disabled={orders.length === 0}
+          onClick={() =>
+            exportToExcel(
+              `pedidos-venda-${new Date().toISOString().slice(0, 10)}`,
+              orders.map((o) => ({
+                Pedido: o.orderNumber,
+                Data: formatDate(o.createdAt),
+                Canal: o.source,
+                Cliente: o.customerName,
+                Email: o.customerEmail,
+                Status: o.status,
+                Pagamento: o.paymentMethod,
+                StatusPagamento: o.paymentStatus === 'confirmed' ? 'Confirmado' : 'Pendente',
+                Subtotal: o.subtotal,
+                Desconto: o.discount,
+                Frete: o.freight,
+                Total: o.total,
+                Cupom: o.couponCode || '',
+              })),
+            )
+          }
+          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+        >
+          <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+          Exportar Excel
+        </button>
       </div>
 
       {msg && (
@@ -1119,11 +1314,23 @@ export const ProductionModule: React.FC<{ company: Company | null; tenantId: num
   tenantId,
 }) => {
   const [ops, setOps] = useState<ProductionOrder[]>([]);
+  const [ordersMap, setOrdersMap] = useState<Record<number, Order>>({});
   const [msg, setMsg] = useState('');
 
   const load = async () => {
-    const res = await authFetch('/api/production', { headers: { 'x-tenant-id': String(tenantId) } });
-    if (res.ok) setOps((await res.json()).productionOrders || []);
+    const [prodRes, ordRes] = await Promise.all([
+      authFetch('/api/production', { headers: { 'x-tenant-id': String(tenantId) } }),
+      authFetch('/api/orders', { headers: { 'x-tenant-id': String(tenantId) } }),
+    ]);
+    if (prodRes.ok) setOps((await prodRes.json()).productionOrders || []);
+    if (ordRes.ok) {
+      const ords: Order[] = (await ordRes.json()).orders || [];
+      const map: Record<number, Order> = {};
+      ords.forEach((o) => {
+        map[o.id] = o;
+      });
+      setOrdersMap(map);
+    }
   };
 
   useEffect(() => {
@@ -1149,7 +1356,7 @@ export const ProductionModule: React.FC<{ company: Company | null; tenantId: num
       <div>
         <h1 className="text-2xl font-bold text-zinc-900">Controle de Produção Gráfica</h1>
         <p className="text-sm text-zinc-500">
-          Acompanhe cada etapa de impressão e acabamento. O progresso atualiza automaticamente o Portal do Cliente.
+          Acompanhe cada etapa de impressão e acabamento. Imprima a Ficha OS com arte e checklist para o chão de fábrica.
         </p>
       </div>
 
@@ -1169,6 +1376,7 @@ export const ProductionModule: React.FC<{ company: Company | null; tenantId: num
             const stageIdx = Math.max(0, PRODUCTION_STAGES.indexOf(op.stage));
             const nextStage = PRODUCTION_STAGES[stageIdx + 1];
             const consumed = parseJsonSafe<any[]>(op.materialsConsumedJson, []);
+            const linkedOrder = op.orderId ? ordersMap[op.orderId] : undefined;
 
             return (
               <div key={op.id} className="rounded-xl border border-zinc-200 bg-white p-5 space-y-4">
@@ -1203,11 +1411,19 @@ export const ProductionModule: React.FC<{ company: Company | null; tenantId: num
                     </select>
                     <button
                       type="button"
+                      onClick={() => generateProductionOrderPdf(company, op, linkedOrder)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-semibold text-blue-800 hover:bg-blue-100 cursor-pointer"
+                    >
+                      <FileDown className="w-3.5 h-3.5" />
+                      Ficha OS (PDF)
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => updateStage(op, op.stage, true)}
                       className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 px-3 py-1.5 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer"
                     >
                       <Printer className="w-3.5 h-3.5" />
-                      Baixar Ficha Técnica
+                      Baixar Insumos
                     </button>
                     {nextStage && (
                       <button

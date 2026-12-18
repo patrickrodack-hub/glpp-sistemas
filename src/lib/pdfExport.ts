@@ -1,8 +1,74 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import type { Company, Order, PurchaseOrder, Quote } from '../types.ts';
+import type { Company, Order, ProductionOrder, PurchaseOrder, Quote } from '../types.ts';
 import { formatCurrency, formatDate, parseJsonSafe, PRODUCT_TYPE_LABELS } from './format.ts';
 import { generatePixCharge, generatePixQrDataUrl, PIX_KEY_TYPE_LABELS } from './pix.ts';
+import { buildTenantUrl } from './api.ts';
+
+async function loadImageAsPngDataUrl(url?: string | null, maxDim = 420): Promise<string | null> {
+  const raw = String(url ?? '').trim();
+  if (!raw) return null;
+  if (/^data:image\/(png|jpeg|jpg);base64,/i.test(raw)) {
+    return raw;
+  }
+  if (!/^data:image\//i.test(raw) && !/^https?:\/\//i.test(raw) && !raw.startsWith('/')) {
+    return null;
+  }
+
+  return new Promise((resolve) => {
+    const img = new Image();
+    let settled = false;
+    const finish = (val: string | null) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(val);
+    };
+
+    const timer = window.setTimeout(() => finish(null), 4000);
+    if (/^https?:\/\//i.test(raw)) {
+      img.crossOrigin = 'anonymous';
+    }
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width || 128;
+        const h = img.naturalHeight || img.height || 128;
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const cw = Math.max(1, Math.round(w * scale));
+        const ch = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = cw;
+        canvas.height = ch;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          finish(null);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, cw, ch);
+        finish(canvas.toDataURL('image/png'));
+      } catch {
+        finish(null);
+      }
+    };
+    img.onerror = () => finish(null);
+    img.src = raw;
+  });
+}
+
+async function resolveCompanyLogoPng(company: Company | null): Promise<string | null> {
+  if (!company) return null;
+  const candidates = [
+    company.logoUrl,
+    company.appIconUrl,
+    company.id ? `/api/company/icon?tenant=${company.id}` : '',
+  ].filter(Boolean);
+
+  for (const src of candidates) {
+    const png = await loadImageAsPngDataUrl(src, 320);
+    if (png) return png;
+  }
+  return null;
+}
 
 function hexToRgb(hex: string): [number, number, number] {
   const clean = (hex || '#111317').replace('#', '');
@@ -45,22 +111,30 @@ function drawVectorBarcode(doc: jsPDF, seedText: string, x: number, y: number, w
   }
 }
 
-function drawCompanyHeader(doc: jsPDF, company: Company | null, docTitle: string, subtitle: string) {
+function drawCompanyHeader(
+  doc: jsPDF,
+  company: Company | null,
+  docTitle: string,
+  subtitle: string,
+  resolvedLogoPng?: string | null,
+) {
   const brandRgb = hexToRgb(company?.primaryColor || '#1D4ED8');
+  const pageWidth = doc.internal.pageSize.getWidth();
   doc.setFillColor(15, 20, 30);
-  doc.rect(0, 0, 210, 33, 'F');
+  doc.rect(0, 0, pageWidth, 33, 'F');
 
   // Brand accent stripe
   doc.setFillColor(brandRgb[0], brandRgb[1], brandRgb[2]);
-  doc.rect(0, 33, 210, 1.8, 'F');
+  doc.rect(0, 33, pageWidth, 1.8, 'F');
 
   let textStartX = 14;
-  if (company?.logoUrl && /^data:image\/(png|jpeg|jpg);base64,/i.test(company.logoUrl)) {
+  const logoSrc = resolvedLogoPng || company?.logoUrl || '';
+  if (logoSrc && /^data:image\/(png|jpeg|jpg);base64,/i.test(logoSrc)) {
     try {
-      const fmt = company.logoUrl.includes('image/png') ? 'PNG' : 'JPEG';
+      const fmt = logoSrc.includes('image/png') ? 'PNG' : 'JPEG';
       doc.setFillColor(255, 255, 255);
       doc.roundedRect(14, 6, 18, 18, 2, 2, 'F');
-      doc.addImage(company.logoUrl, fmt, 15.2, 7.2, 15.6, 15.6);
+      doc.addImage(logoSrc, fmt, 15.2, 7.2, 15.6, 15.6);
       textStartX = 36;
     } catch {
       textStartX = 14;
@@ -82,16 +156,17 @@ function drawCompanyHeader(doc: jsPDF, company: Company | null, docTitle: string
   if (line2) doc.text(line2, textStartX, 23.5);
   if (line3) doc.text(line3, textStartX, 28);
 
+  const rightX = pageWidth - 14;
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);
-  doc.text(docTitle, 196, 13.5, { align: 'right' });
+  doc.text(docTitle, rightX, 13.5, { align: 'right' });
 
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(8.2);
   doc.setTextColor(200, 208, 220);
-  doc.text(subtitle, 196, 19.5, { align: 'right' });
-  doc.text(`Emitido em ${new Date().toLocaleString('pt-BR')}`, 196, 25, { align: 'right' });
+  doc.text(subtitle, rightX, 19.5, { align: 'right' });
+  doc.text(`Emitido em ${new Date().toLocaleString('pt-BR')}`, rightX, 25, { align: 'right' });
 
   doc.setTextColor(17, 19, 23);
 }
@@ -164,7 +239,8 @@ async function drawPixBox(
 
 export async function generateQuotePdf(company: Company | null, quote: Quote) {
   const doc = new jsPDF();
-  drawCompanyHeader(doc, company, `ORÇAMENTO ${quote.quoteNumber}`, `Validade: ${formatDate(quote.validUntil)}`);
+  const logoPng = await resolveCompanyLogoPng(company);
+  drawCompanyHeader(doc, company, `ORÇAMENTO ${quote.quoteNumber}`, `Validade: ${formatDate(quote.validUntil)}`, logoPng);
 
   doc.setFontSize(10);
   doc.setFont('helvetica', 'bold');
@@ -225,12 +301,14 @@ export async function generateOrderPdf(company: Company | null, order: Order) {
   const doc = new jsPDF();
   const brandRgb = hexToRgb(company?.primaryColor || '#1D4ED8');
   const currency = company?.currency || 'BRL';
+  const logoPng = await resolveCompanyLogoPng(company);
 
   drawCompanyHeader(
     doc,
     company,
     `PEDIDO OFICIAL Nº ${order.orderNumber}`,
     `Situação: ${order.status}`,
+    logoPng,
   );
 
   // Structured 2-column official info boxes
@@ -433,13 +511,14 @@ export async function generateOrderPdf(company: Company | null, order: Order) {
  * NOTA DE VENDA NO PADRÃO DANFE / NOTA FISCAL — EXPLICITAMENTE SEM VALOR FISCAL
  * Gerada após confirmação de pagamento para máxima profissionalização e controle.
  */
-export function generateSalesReceiptPdf(company: Company | null, order: Order) {
+export async function generateSalesReceiptPdf(company: Company | null, order: Order) {
   const doc = new jsPDF();
   const currency = company?.currency || 'BRL';
   const noteNumber = String(order.id).padStart(6, '0');
   const controlCode = buildInternalControlCode(company, order);
   const shipping = parseJsonSafe<{ cep?: string; address?: string }>(order.shippingAddressJson, {});
   const items = order.items ?? [];
+  const logoPng = await resolveCompanyLogoPng(company);
 
   // Subtle diagonal watermark ("SEM VALOR FISCAL") behind content
   doc.setTextColor(235, 237, 240);
@@ -517,26 +596,40 @@ export function generateSalesReceiptPdf(company: Company | null, order: Order) {
   doc.setTextColor(100, 116, 139);
   doc.text('IDENTIFICAÇÃO DO EMITENTE', 12, hdrY + 3.5);
 
+  let emitterX = 12;
+  let emitterMaxW = 74;
+  if (logoPng && /^data:image\/(png|jpeg|jpg);base64,/i.test(logoPng)) {
+    try {
+      const fmt = logoPng.includes('image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(logoPng, fmt, 12, hdrY + 6.5, 16, 16);
+      emitterX = 30;
+      emitterMaxW = 56;
+    } catch {
+      emitterX = 12;
+      emitterMaxW = 74;
+    }
+  }
+
   doc.setTextColor(15, 23, 42);
-  doc.setFontSize(10);
-  doc.text((company?.tradeName || 'Estúdio Gráfico').toUpperCase(), 12, hdrY + 9.5, { maxWidth: 74 });
+  doc.setFontSize(9.5);
+  doc.text((company?.tradeName || 'Estúdio Gráfico').toUpperCase(), emitterX, hdrY + 9.5, { maxWidth: emitterMaxW });
 
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(6.8);
-  doc.text(company?.legalName || '', 12, hdrY + 13.8, { maxWidth: 74 });
+  doc.setFontSize(6.6);
+  doc.text(company?.legalName || '', emitterX, hdrY + 13.8, { maxWidth: emitterMaxW });
   doc.text(
     `${company?.address || 'Endereço comercial'}${company?.cep ? ` · CEP ${company.cep}` : ''}`,
-    12,
+    emitterX,
     hdrY + 18,
-    { maxWidth: 74 },
+    { maxWidth: emitterMaxW },
   );
   doc.text(
     `${company?.city || ''}${company?.state ? `/${company.state}` : ''} · Tel: ${company?.whatsapp || company?.phone || '—'}`,
-    12,
+    emitterX,
     hdrY + 22.5,
-    { maxWidth: 74 },
+    { maxWidth: emitterMaxW },
   );
-  doc.text(company?.email || '', 12, hdrY + 26.8, { maxWidth: 74 });
+  doc.text(company?.email || '', emitterX, hdrY + 26.8, { maxWidth: emitterMaxW });
 
   // Coluna 2: DANFE-style Center Box
   doc.setFont('helvetica', 'bold');
@@ -802,9 +895,16 @@ export function generateSalesReceiptPdf(company: Company | null, order: Order) {
   doc.save(`Nota-Venda-NaoFiscal-${order.orderNumber}.pdf`);
 }
 
-export function generatePurchaseOrderPdf(company: Company | null, po: PurchaseOrder) {
+export async function generatePurchaseOrderPdf(company: Company | null, po: PurchaseOrder) {
   const doc = new jsPDF();
-  drawCompanyHeader(doc, company, `PEDIDO DE COMPRA ${po.poNumber}`, `Previsão: ${formatDate(po.expectedDate)}`);
+  const logoPng = await resolveCompanyLogoPng(company);
+  drawCompanyHeader(
+    doc,
+    company,
+    `PEDIDO DE COMPRA ${po.poNumber}`,
+    `Previsão: ${formatDate(po.expectedDate)}`,
+    logoPng,
+  );
 
   doc.setFontSize(9.5);
   doc.text(`Fornecedor: ${po.supplierName}`, 14, 43);
@@ -832,7 +932,209 @@ export function generatePurchaseOrderPdf(company: Company | null, po: PurchaseOr
   doc.save(`${po.poNumber}.pdf`);
 }
 
-export function generateReportPdf(
+export async function generateProductionOrderPdf(
+  company: Company | null,
+  op: ProductionOrder,
+  linkedOrder?: Order | null,
+) {
+  const doc = new jsPDF();
+  const brandRgb = hexToRgb(company?.primaryColor || '#1D4ED8');
+  const logoPng = await resolveCompanyLogoPng(company);
+  const artCandidate = linkedOrder?.artPreviewUrl || linkedOrder?.artFileUrl || '';
+  const artPng = artCandidate ? await loadImageAsPngDataUrl(artCandidate, 520) : null;
+
+  drawCompanyHeader(
+    doc,
+    company,
+    `FICHA DE PRODUÇÃO — ${op.opNumber}`,
+    `Etapa Atual: ${op.stage}`,
+    logoPng,
+  );
+
+  // Top metadata grid
+  doc.setDrawColor(203, 213, 225);
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(14, 40, 120, 34, 1.5, 1.5, 'FD');
+  doc.roundedRect(138, 40, 58, 34, 1.5, 1.5, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(brandRgb[0], brandRgb[1], brandRgb[2]);
+  doc.text('ORDEM DE SERVIÇO / DADOS DA PRODUÇÃO', 17, 45.5);
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(10.5);
+  doc.text(op.productName || 'Produção Personalizada', 17, 51.5, { maxWidth: 114 });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(51, 65, 85);
+  doc.text(`Cliente: ${linkedOrder?.customerName || 'Cliente / Pedido Interno'}`, 17, 57.5, {
+    maxWidth: 114,
+  });
+  doc.text(
+    `Pedido Origem: ${op.orderNumber || linkedOrder?.orderNumber || 'Avulso'} · Quantidade: ${op.quantity} un`,
+    17,
+    63,
+  );
+  doc.text(
+    `Responsável: ${op.assignedTo || 'Equipe Produção'} · Prazo: ${op.deadline ? formatDate(op.deadline) : 'A combinar'}`,
+    17,
+    68.5,
+  );
+
+  // Right status card
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(brandRgb[0], brandRgb[1], brandRgb[2]);
+  doc.text('CONTROLE & CUSTO', 141, 45.5);
+
+  doc.setTextColor(15, 23, 42);
+  doc.setFontSize(9.5);
+  doc.text(`Nº OP: ${op.opNumber}`, 141, 52.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.text(`Etapa: ${op.stage}`, 141, 58.5, { maxWidth: 52 });
+  doc.text(
+    `Custo Real: ${formatCurrency(op.realCost || 0, company?.currency || 'BRL')}`,
+    141,
+    64,
+  );
+  doc.text(
+    `Arte: ${linkedOrder?.artApproved ? 'APROVADA' : artCandidate ? 'ENVIADA / CONFERIR' : 'PADRÃO'}`,
+    141,
+    69.5,
+  );
+
+  // Items table if linked order has items
+  let cursorY = 80;
+  const orderItemsList = linkedOrder?.items ?? [];
+  if (orderItemsList.length > 0) {
+    autoTable(doc, {
+      startY: cursorY,
+      head: [['SKU', 'Produto / Serviço', 'Personalização / Variação', 'Qtd']],
+      body: orderItemsList.map((i) => {
+        const cust = parseJsonSafe<{ variation?: string; text?: string }>(i.customizationJson, {});
+        const customText = [cust.variation, cust.text].filter(Boolean).join(' · ') || 'Padrão';
+        return [i.sku || '—', i.productName, customText, String(i.quantity)];
+      }),
+      headStyles: { fillColor: [15, 20, 30], textColor: 255, fontSize: 8 },
+      bodyStyles: { fontSize: 8.2 },
+      columnStyles: { 3: { halign: 'center', cellWidth: 16, fontStyle: 'bold' } },
+    });
+    cursorY = ((doc as any).lastAutoTable?.finalY ?? cursorY + 26) + 8;
+  }
+
+  // Instructions + Art Preview side by side
+  const blockH = artPng ? 62 : 34;
+  doc.setDrawColor(203, 213, 225);
+  doc.setFillColor(255, 255, 255);
+  doc.roundedRect(14, cursorY, artPng ? 114 : 182, blockH, 1.5, 1.5, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(brandRgb[0], brandRgb[1], brandRgb[2]);
+  doc.text('INSTRUÇÕES TÉCNICAS & PERSONALIZAÇÃO', 17, cursorY + 6);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.4);
+  doc.setTextColor(30, 41, 59);
+  const consumed = parseJsonSafe<Array<{ material?: string; qty?: number; unit?: string }>>(
+    op.materialsConsumedJson,
+    [],
+  );
+  const specText = [
+    linkedOrder?.artInstructions ? `Instruções do Cliente: ${linkedOrder.artInstructions}` : '',
+    op.notes ? `Observações da Produção: ${op.notes}` : '',
+    consumed.length > 0
+      ? `Insumos previstos/baixados: ${consumed.map((c) => `${c.material} (${c.qty} ${c.unit})`).join(', ')}`
+      : '',
+    !linkedOrder?.artInstructions && !op.notes && consumed.length === 0
+      ? 'Seguir especificação padrão de corte, sangria (3mm), perfil de cor CMYK e controle de qualidade.'
+      : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  doc.text(specText, 17, cursorY + 12, { maxWidth: artPng ? 108 : 176 });
+
+  if (artPng) {
+    doc.setFillColor(248, 250, 252);
+    doc.roundedRect(132, cursorY, 64, blockH, 1.5, 1.5, 'FD');
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.2);
+    doc.setTextColor(100, 116, 139);
+    doc.text('PRÉVIA DA ARTE ANEXADA', 164, cursorY + 5.5, { align: 'center' });
+    try {
+      const fmt = artPng.includes('image/png') ? 'PNG' : 'JPEG';
+      doc.addImage(artPng, fmt, 137, cursorY + 8, 54, 50);
+    } catch {
+      // Skip if image fails
+    }
+  }
+
+  cursorY += blockH + 8;
+
+  // Shop-floor checklist + QR code
+  doc.setDrawColor(203, 213, 225);
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(14, cursorY, 134, 48, 1.5, 1.5, 'FD');
+  doc.roundedRect(152, cursorY, 44, 48, 1.5, 1.5, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(15, 23, 42);
+  doc.text('CHECKLIST DE CHÃO DE FÁBRICA', 18, cursorY + 6.5);
+
+  const checks = [
+    'Conferência de medidas, sangria e resolução (300 DPI)',
+    'Aprovação da prova digital / calibração de cores',
+    'Impressão / gravação executada sem falhas',
+    'Corte, dobra, laminação e acabamento final',
+    'Controle de qualidade e conferência de quantidade',
+    'Embalagem protegida e liberação para expedição',
+  ];
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.8);
+  doc.setTextColor(51, 65, 85);
+  checks.forEach((label, idx) => {
+    const y = cursorY + 13 + idx * 5.8;
+    doc.rect(18, y - 2.8, 3, 3);
+    doc.text(label, 23.5, y);
+  });
+
+  // QR Code for fast mobile lookup
+  try {
+    const qrPayload = buildTenantUrl(company?.id ?? 1);
+    const qrUrl = await generatePixQrDataUrl(qrPayload, 140);
+    if (qrUrl) {
+      doc.addImage(qrUrl, 'PNG', 158, cursorY + 5, 32, 32);
+    }
+  } catch {
+    // Optional QR
+  }
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(6.5);
+  doc.setTextColor(71, 85, 105);
+  doc.text('ACESSO RÁPIDO', 174, cursorY + 41.5, { align: 'center' });
+  doc.setFont('courier', 'normal');
+  doc.text(op.opNumber, 174, cursorY + 45.5, { align: 'center' });
+
+  // Operator signatures
+  const sigY = Math.min(274, cursorY + 64);
+  doc.setDrawColor(148, 163, 184);
+  doc.line(18, sigY, 92, sigY);
+  doc.line(118, sigY, 192, sigY);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.5);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Operador / Produção', 55, sigY + 4.5, { align: 'center' });
+  doc.text('Conferência / Controle de Qualidade', 155, sigY + 4.5, { align: 'center' });
+
+  doc.save(`Ficha-Producao-${op.opNumber}.pdf`);
+}
+
+export async function generateReportPdf(
   company: Company | null,
   title: string,
   periodLabel: string,
@@ -840,7 +1142,8 @@ export function generateReportPdf(
   rows: Record<string, any>[],
 ) {
   const doc = new jsPDF({ orientation: columns.length > 6 ? 'landscape' : 'portrait' });
-  drawCompanyHeader(doc, company, title.slice(0, 42), `Período: ${periodLabel}`);
+  const logoPng = await resolveCompanyLogoPng(company);
+  drawCompanyHeader(doc, company, title.slice(0, 42), `Período: ${periodLabel}`, logoPng);
 
   autoTable(doc, {
     startY: 42,

@@ -1,6 +1,18 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowDownCircle, ArrowUpCircle, Calculator, Layers, PackagePlus, Plus, Save, Search } from 'lucide-react';
+import {
+  ArrowDownCircle,
+  ArrowUpCircle,
+  Calculator,
+  FileSpreadsheet,
+  Layers,
+  PackagePlus,
+  Pencil,
+  Plus,
+  Save,
+  Search,
+} from 'lucide-react';
 import { authFetch } from '../../lib/firebase.ts';
+import { exportToExcel } from '../../lib/pdfExport.ts';
 import {
   calculatePriceByMargin,
   calculatePriceByMarkup,
@@ -230,14 +242,41 @@ export const ProductsAndKitsModule: React.FC<ModuleProps> = ({
             Cadastro único: alterações de preço, imagem e estoque refletem automaticamente na Loja Virtual.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openNew}
-          className="inline-flex items-center gap-2 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <PackagePlus className="w-4 h-4" />
-          Novo Produto / Kit
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            disabled={filtered.length === 0}
+            onClick={() =>
+              exportToExcel(
+                `produtos-${new Date().toISOString().slice(0, 10)}`,
+                filtered.map((p) => ({
+                  SKU: p.sku,
+                  Nome: p.name,
+                  Tipo: PRODUCT_TYPE_LABELS[p.productType] || p.productType,
+                  Custo: p.cost,
+                  PrecoVenda: p.salePrice,
+                  PrecoPromo: p.promoPrice ?? '',
+                  MargemPct: Number(p.profitMargin.toFixed(1)),
+                  EstoqueDisponivel: p.stockQty - p.reservedQty,
+                  PrazoProducaoDias: p.productionDays,
+                  Ativo: p.active ? 'Sim' : 'Não',
+                })),
+              )
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer whitespace-nowrap disabled:opacity-50"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+            Exportar Excel
+          </button>
+          <button
+            type="button"
+            onClick={openNew}
+            className="inline-flex items-center gap-2 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
+          >
+            <PackagePlus className="w-4 h-4" />
+            Novo Produto / Kit
+          </button>
+        </div>
       </div>
 
       {msg && (
@@ -730,9 +769,10 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
   const [movements, setMovements] = useState<StockMovement[]>([]);
   const [subTab, setSubTab] = useState<'materials' | 'movements'>('materials');
   const [showNewMat, setShowNewMat] = useState(false);
+  const [editingMatId, setEditingMatId] = useState<number | null>(null);
   const [showMove, setShowMove] = useState(false);
 
-  const [matForm, setMatForm] = useState({
+  const emptyMatForm = {
     description: '',
     category: 'Papéis Especiais',
     unit: 'fl',
@@ -743,7 +783,9 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
     supplierId: '',
     location: 'Estante A1',
     imageUrl: '',
-  });
+  };
+
+  const [matForm, setMatForm] = useState(emptyMatForm);
 
   const [moveForm, setMoveForm] = useState({
     itemType: 'raw_material',
@@ -771,27 +813,42 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
     loadAll();
   }, [tenantId]);
 
-  const createMaterial = async (e: React.FormEvent) => {
+  const openNewMaterial = () => {
+    setEditingMatId(null);
+    setMatForm(emptyMatForm);
+    setShowNewMat(true);
+  };
+
+  const openEditMaterial = (rm: RawMaterial) => {
+    setEditingMatId(rm.id);
+    setMatForm({
+      description: rm.description,
+      category: rm.category || 'Papéis Especiais',
+      unit: rm.unit || 'un',
+      quantity: rm.quantity,
+      minStock: rm.minStock,
+      maxStock: rm.maxStock,
+      acquisitionCost: rm.acquisitionCost,
+      supplierId: rm.supplierId ? String(rm.supplierId) : '',
+      location: rm.location || 'Estoque Principal',
+      imageUrl: rm.imageUrl || '',
+    });
+    setShowNewMat(true);
+  };
+
+  const saveMaterial = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await authFetch('/api/raw-materials', {
-      method: 'POST',
+    const url = editingMatId ? `/api/raw-materials/${editingMatId}` : '/api/raw-materials';
+    const method = editingMatId ? 'PUT' : 'POST';
+    const res = await authFetch(url, {
+      method,
       headers: { 'x-tenant-id': String(tenantId) },
       body: JSON.stringify({ ...matForm, supplierId: matForm.supplierId ? Number(matForm.supplierId) : null }),
     });
     if (res.ok) {
       setShowNewMat(false);
-      setMatForm({
-        description: '',
-        category: 'Papéis Especiais',
-        unit: 'fl',
-        quantity: 50,
-        minStock: 20,
-        maxStock: 200,
-        acquisitionCost: 15,
-        supplierId: '',
-        location: 'Estante A1',
-        imageUrl: '',
-      });
+      setEditingMatId(null);
+      setMatForm(emptyMatForm);
       await loadAll();
     }
   };
@@ -818,7 +875,32 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
             Controle de insumos gráficos, custo médio ponderado, alertas de estoque mínimo e histórico de movimentações.
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={rawMaterials.length === 0}
+            onClick={() =>
+              exportToExcel(
+                `materias-primas-${new Date().toISOString().slice(0, 10)}`,
+                rawMaterials.map((rm) => ({
+                  Codigo: rm.code,
+                  Descricao: rm.description,
+                  Categoria: rm.category,
+                  Local: rm.location,
+                  Unidade: rm.unit,
+                  SaldoAtual: rm.quantity,
+                  EstoqueMinimo: rm.minStock,
+                  EstoqueMaximo: rm.maxStock,
+                  CustoMedio: rm.avgCost,
+                  Situacao: rm.quantity <= rm.minStock ? 'Reposição' : 'Normal',
+                })),
+              )
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer whitespace-nowrap disabled:opacity-50"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+            Exportar Excel
+          </button>
           <button
             type="button"
             onClick={() => setShowMove(!showMove)}
@@ -829,7 +911,7 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
           </button>
           <button
             type="button"
-            onClick={() => setShowNewMat(!showNewMat)}
+            onClick={openNewMaterial}
             className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
@@ -861,7 +943,22 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
       </div>
 
       {showNewMat && (
-        <form onSubmit={createMaterial} className="rounded-xl border border-zinc-200 bg-white p-5 grid grid-cols-1 md:grid-cols-4 gap-3">
+        <form onSubmit={saveMaterial} className="rounded-xl border border-zinc-200 bg-white p-5 grid grid-cols-1 md:grid-cols-4 gap-3">
+          <div className="md:col-span-4 flex items-center justify-between border-b border-zinc-100 pb-2">
+            <h2 className="text-sm font-semibold text-zinc-900">
+              {editingMatId ? 'Editar Matéria-Prima' : 'Cadastrar Nova Matéria-Prima'}
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                setShowNewMat(false);
+                setEditingMatId(null);
+              }}
+              className="text-xs text-zinc-500 hover:text-zinc-900 cursor-pointer"
+            >
+              Fechar
+            </button>
+          </div>
           <input
             required
             placeholder="Descrição (ex: Papel Fotográfico 260g)"
@@ -881,18 +978,33 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
             onChange={(e) => setMatForm({ ...matForm, unit: e.target.value })}
             className="rounded-lg border border-zinc-300 px-3 py-2 text-sm"
           />
+          {!editingMatId && (
+            <input
+              type="number"
+              placeholder="Qtd Inicial"
+              value={matForm.quantity}
+              onChange={(e) => setMatForm({ ...matForm, quantity: Number(e.target.value) })}
+              className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-mono-num"
+            />
+          )}
           <input
-            type="number"
-            placeholder="Qtd Inicial"
-            value={matForm.quantity}
-            onChange={(e) => setMatForm({ ...matForm, quantity: Number(e.target.value) })}
-            className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-mono-num"
+            placeholder="Localização (ex: Estante A1)"
+            value={matForm.location}
+            onChange={(e) => setMatForm({ ...matForm, location: e.target.value })}
+            className="rounded-lg border border-zinc-300 px-3 py-2 text-sm"
           />
           <input
             type="number"
             placeholder="Estoque Mínimo"
             value={matForm.minStock}
             onChange={(e) => setMatForm({ ...matForm, minStock: Number(e.target.value) })}
+            className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-mono-num"
+          />
+          <input
+            type="number"
+            placeholder="Estoque Máximo"
+            value={matForm.maxStock}
+            onChange={(e) => setMatForm({ ...matForm, maxStock: Number(e.target.value) })}
             className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-mono-num"
           />
           <input
@@ -927,11 +1039,18 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
             />
           </div>
           <div className="md:col-span-4 flex justify-end gap-2">
-            <button type="button" onClick={() => setShowNewMat(false)} className="px-4 py-2 text-xs text-zinc-600 cursor-pointer">
+            <button
+              type="button"
+              onClick={() => {
+                setShowNewMat(false);
+                setEditingMatId(null);
+              }}
+              className="px-4 py-2 text-xs text-zinc-600 cursor-pointer"
+            >
               Cancelar
             </button>
             <button type="submit" className="rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white cursor-pointer">
-              Salvar Matéria-Prima
+              {editingMatId ? 'Atualizar Matéria-Prima' : 'Salvar Matéria-Prima'}
             </button>
           </div>
         </form>
@@ -1015,6 +1134,7 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
                 <th className="py-3 px-4 text-right">Mín / Máx</th>
                 <th className="py-3 px-4 text-right">Custo Médio</th>
                 <th className="py-3 px-4 text-right">Situação</th>
+                <th className="py-3 px-4 text-right">Ações</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-100 text-sm">
@@ -1055,6 +1175,16 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
                       ) : (
                         <span className="text-emerald-700">Normal</span>
                       )}
+                    </td>
+                    <td className="py-3 px-4 text-right">
+                      <button
+                        type="button"
+                        onClick={() => openEditMaterial(rm)}
+                        className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 hover:text-zinc-900 underline underline-offset-4 cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Editar
+                      </button>
                     </td>
                   </tr>
                 );

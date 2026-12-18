@@ -118,14 +118,39 @@ export const FinanceModule: React.FC<{ company: Company | null; tenantId: number
             Contas a receber, contas a pagar, centros de custo, conciliação bancária e DRE vinculados aos pedidos.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowForm(!showForm)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white cursor-pointer whitespace-nowrap"
-        >
-          <Plus className="w-4 h-4" />
-          Novo Lançamento
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={filtered.length === 0}
+            onClick={() =>
+              exportToExcel(
+                `financeiro-${new Date().toISOString().slice(0, 10)}`,
+                filtered.map((t) => ({
+                  Tipo: t.type === 'receivable' ? 'Receber' : 'Pagar',
+                  Descricao: t.description,
+                  Categoria: t.category,
+                  CentroCusto: t.costCenter,
+                  Vencimento: formatDate(t.dueDate),
+                  Valor: t.amount,
+                  Status: t.status === 'paid' ? 'Liquidado' : 'Pendente',
+                  FormaPagamento: t.paymentMethod,
+                })),
+              )
+            }
+            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer whitespace-nowrap disabled:opacity-50"
+          >
+            <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
+            Exportar Excel
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowForm(!showForm)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-4 h-4" />
+            Novo Lançamento
+          </button>
+        </div>
       </div>
 
       {summary && (

@@ -59,6 +59,7 @@ import { PWAInstallButton } from '../PWAInstall.tsx';
 import { OutlookInboxModule } from './OutlookInboxModule.tsx';
 import { WebsiteBuilderModule } from './WebsiteBuilderModule.tsx';
 import { BackupModule } from './BackupModule.tsx';
+import { ErpGlobalSearchButton, ErpNotificationBell } from './ErpCommandAndNotifications.tsx';
 import { apiFetch } from '../../lib/api.ts';
 
 interface ErpShellProps {
@@ -570,6 +571,17 @@ export const ErpShell: React.FC<ErpShellProps> = ({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {/* Global ERP Quick Search (Ctrl+K) */}
+            <ErpGlobalSearchButton
+              tenantId={activeTenantId}
+              currency={company?.currency}
+              modules={visibleNav.map((m) => ({ id: m.id, label: m.label, group: m.group }))}
+              onNavigate={setActiveTab}
+            />
+
+            {/* Real-time ERP Notification Bell */}
+            <ErpNotificationBell tenantId={activeTenantId} onNavigate={setActiveTab} />
+
             {/* Quick Light / Dark Mode Switch */}
             <button
               type="button"
