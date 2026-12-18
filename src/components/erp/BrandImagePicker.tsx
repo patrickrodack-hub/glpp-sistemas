@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Globe, Image as ImageIcon, MonitorSmartphone, Trash2, Upload } from 'lucide-react';
 
-export type BrandImageVariant = 'logo' | 'icon' | 'product' | 'banner';
+export type BrandImageVariant = 'logo' | 'icon' | 'product' | 'banner' | 'artwork';
 
 interface BrandImagePickerProps {
   label: string;
@@ -10,6 +10,7 @@ interface BrandImagePickerProps {
   onChange: (nextVal: string) => void;
   variant: BrandImageVariant;
   companyName?: string;
+  compact?: boolean;
 }
 
 /**
@@ -18,6 +19,7 @@ interface BrandImagePickerProps {
  * - 'logo': max 600x240 PNG/WebP preserving transparency
  * - 'product': max 900x900 WebP/PNG optimized for catalog cards & product detail
  * - 'banner': max 1400x650 WebP/JPEG optimized for full-width animated hero sliders
+ * - 'artwork': max 1200x1200 WebP/JPEG optimized for customer art proofs & customization
  */
 async function processImageFileToDataUri(
   file: File,
@@ -57,6 +59,20 @@ async function processImageFileToDataUri(
 
     if (variant === 'product') {
       const maxDim = 900;
+      const scale = Math.min(1, maxDim / img.width, maxDim / img.height);
+      const w = Math.max(1, Math.round(img.width * scale));
+      const h = Math.max(1, Math.round(img.height * scale));
+      canvas.width = w;
+      canvas.height = h;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      const webp = canvas.toDataURL('image/webp', 0.86);
+      if (webp.startsWith('data:image/webp') && webp.length < 1_800_000) return webp;
+      return canvas.toDataURL('image/jpeg', 0.85);
+    }
+
+    if (variant === 'artwork') {
+      const maxDim = 1200;
       const scale = Math.min(1, maxDim / img.width, maxDim / img.height);
       const w = Math.max(1, Math.round(img.width * scale));
       const h = Math.max(1, Math.round(img.height * scale));
@@ -111,6 +127,7 @@ export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
   onChange,
   variant,
   companyName = 'Empresa',
+  compact = false,
 }) => {
   const isDataUri = value.startsWith('data:image/');
   const [sourceTab, setSourceTab] = useState<'upload' | 'url'>(
@@ -155,7 +172,7 @@ export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
       return;
     }
     const isLocalAsset =
-      (variant === 'product' || variant === 'banner') &&
+      (variant === 'product' || variant === 'banner' || variant === 'artwork') &&
       (trimmed.startsWith('/assets/') || trimmed.startsWith('/src/assets/'));
     if (!isLocalAsset && !/^https?:\/\//i.test(trimmed)) {
       setError('A URL da web deve começar com https:// ou http://');
@@ -169,25 +186,33 @@ export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
       ? 'PNG, JPG ou WEBP · Ajustado automaticamente para 512×512 (Navegador, PC, Android e iOS)'
       : variant === 'product'
         ? 'PNG, JPG ou WEBP · Otimizado automaticamente até 900×900 para o catálogo e loja virtual'
-        : variant === 'banner'
-          ? 'PNG, JPG ou WEBP · Otimizado em widescreen (até 1400×680) para o carrossel animado'
-          : 'PNG transparente, JPG ou WEBP · Otimizado automaticamente para loja, ERP e PDFs';
+        : variant === 'artwork'
+          ? 'PNG, JPG ou WEBP · Otimizado em alta definição (até 1200×1200) para arte e personalização'
+          : variant === 'banner'
+            ? 'PNG, JPG ou WEBP · Otimizado em widescreen (até 1400×680) para o carrossel animado'
+            : 'PNG transparente, JPG ou WEBP · Otimizado automaticamente para loja, ERP e PDFs';
 
   const urlPlaceholder =
     variant === 'icon'
       ? 'https://seusite.com.br/icone-512x512.png'
       : variant === 'product'
         ? 'https://seusite.com.br/foto-produto.jpg'
-        : variant === 'banner'
-          ? 'https://seusite.com.br/banner-principal.jpg'
-          : 'https://seusite.com.br/logo-empresa.png';
+        : variant === 'artwork'
+          ? 'https://seusite.com.br/arte-personalizada.png'
+          : variant === 'banner'
+            ? 'https://seusite.com.br/banner-principal.jpg'
+            : 'https://seusite.com.br/logo-empresa.png';
 
   return (
-    <div className="rounded-xl border border-zinc-200 bg-zinc-50/70 p-4 space-y-3 dark:border-slate-700 dark:bg-slate-800/40">
+    <div
+      className={`rounded-xl border border-zinc-200 bg-zinc-50/70 ${compact ? 'p-3 space-y-2.5' : 'p-4 space-y-3'} dark:border-slate-700 dark:bg-slate-800/40`}
+    >
       <div className="flex items-start justify-between gap-2">
         <div>
           <label className="block text-xs font-bold text-zinc-900 dark:text-white">{label}</label>
-          <p className="text-[11px] text-zinc-500 dark:text-slate-400 mt-0.5">{helperText}</p>
+          {helperText && (
+            <p className="text-[11px] text-zinc-500 dark:text-slate-400 mt-0.5">{helperText}</p>
+          )}
         </div>
         {value && (
           <button
@@ -327,6 +352,28 @@ export const BrandImagePicker: React.FC<BrandImagePickerProps> = ({
                     ? 'Imagem carregada do computador (salva no catálogo deste ID)'
                     : 'Imagem carregada pela web (URL)'
                   : 'Exibida nos cards da loja virtual, vitrine e orçamento PDF'}
+              </p>
+            </div>
+          </div>
+        ) : variant === 'artwork' ? (
+          <div className="flex items-center gap-3">
+            <div className="h-16 w-16 rounded-lg border border-zinc-200 bg-zinc-50 flex items-center justify-center overflow-hidden shrink-0 dark:border-slate-700 dark:bg-slate-800">
+              {value ? (
+                <img src={value} alt="Prévia da Arte" className="h-full w-full object-cover" />
+              ) : (
+                <ImageIcon className="w-6 h-6 text-zinc-300" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <p className="text-xs font-semibold text-zinc-800 dark:text-slate-100 truncate">
+                {value ? 'Imagem da Arte carregada' : 'Nenhuma imagem de arte selecionada'}
+              </p>
+              <p className="text-[10px] text-zinc-500 dark:text-slate-400">
+                {value
+                  ? isDataUri
+                    ? 'Imagem enviada do computador / celular'
+                    : 'Imagem vinculada pela web (URL)'
+                  : 'Você pode carregar do computador ou colar um link da web'}
               </p>
             </div>
           </div>

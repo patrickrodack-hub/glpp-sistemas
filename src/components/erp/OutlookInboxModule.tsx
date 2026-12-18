@@ -5,12 +5,14 @@ import {
   Download,
   FileText,
   Forward,
+  Globe,
   Inbox,
   Mail,
   MailOpen,
   MessageCircle,
   Paperclip,
   PenSquare,
+  Plus,
   RefreshCw,
   Reply,
   RotateCcw,
@@ -43,7 +45,8 @@ interface FolderCounts {
 }
 
 const MAX_FILE_BYTES = 2.5 * 1024 * 1024;
-const ALLOWED_EXT_HINT = 'PNG, JPG, WEBP, GIF, PDF, ZIP ou TXT (até 2,5 MB por arquivo)';
+const ALLOWED_EXT_HINT =
+  'PNG, JPG, WEBP, GIF, PDF, ZIP, TXT (até 2,5 MB) ou imagem pela Web (URL https://...)';
 
 function parseAttachments(json?: string): InboxAttachment[] {
   if (!json) return [];
@@ -164,6 +167,8 @@ export const OutlookInboxModule: React.FC<OutlookInboxModuleProps> = ({
   const [replyBody, setReplyBody] = useState('');
   const [replyChannel, setReplyChannel] = useState<'email' | 'whatsapp' | 'portal'>('email');
   const [replyAttachments, setReplyAttachments] = useState<InboxAttachment[]>([]);
+  const [replyWebUrlOpen, setReplyWebUrlOpen] = useState(false);
+  const [replyWebUrl, setReplyWebUrl] = useState('');
   const replyFileRef = useRef<HTMLInputElement>(null);
 
   // Compose modal state
@@ -175,6 +180,8 @@ export const OutlookInboxModule: React.FC<OutlookInboxModuleProps> = ({
   const [composeChannel, setComposeChannel] = useState<'email' | 'whatsapp' | 'portal'>('email');
   const [composeOrderNumber, setComposeOrderNumber] = useState('');
   const [composeAttachments, setComposeAttachments] = useState<InboxAttachment[]>([]);
+  const [composeWebUrlOpen, setComposeWebUrlOpen] = useState(false);
+  const [composeWebUrl, setComposeWebUrl] = useState('');
   const composeFileRef = useRef<HTMLInputElement>(null);
 
   // Image lightbox preview
@@ -457,6 +464,39 @@ export const OutlookInboxModule: React.FC<OutlookInboxModuleProps> = ({
       }
     } catch (err: any) {
       setFeedback({ type: 'err', text: err.message || 'Não foi possível anexar arquivo.' });
+    }
+  };
+
+  const handleAttachWebUrl = (target: 'reply' | 'compose') => {
+    const raw = (target === 'reply' ? replyWebUrl : composeWebUrl).trim();
+    if (!raw) return;
+    if (!/^https?:\/\//i.test(raw)) {
+      setFeedback({ type: 'err', text: 'A URL da imagem da web deve começar com https:// ou http://' });
+      return;
+    }
+    let displayName = 'imagem-web.jpg';
+    try {
+      const parsed = new URL(raw);
+      const lastSeg = parsed.pathname.split('/').filter(Boolean).pop();
+      displayName = lastSeg ? decodeURIComponent(lastSeg).slice(0, 80) : parsed.hostname;
+    } catch {
+      setFeedback({ type: 'err', text: 'URL inválida. Cole um endereço https:// válido.' });
+      return;
+    }
+    const item: InboxAttachment = {
+      name: displayName,
+      type: 'image/url',
+      size: 0,
+      dataUrl: raw,
+    };
+    if (target === 'reply') {
+      setReplyAttachments((prev) => [...prev, item].slice(0, 5));
+      setReplyWebUrl('');
+      setReplyWebUrlOpen(false);
+    } else {
+      setComposeAttachments((prev) => [...prev, item].slice(0, 5));
+      setComposeWebUrl('');
+      setComposeWebUrlOpen(false);
     }
   };
 
@@ -1106,15 +1146,17 @@ export const OutlookInboxModule: React.FC<OutlookInboxModuleProps> = ({
                                 {att.name}
                               </div>
                               <div className="text-[10px] text-slate-400">
-                                {formatFileSize(att.size)}
+                                {att.size > 0 ? formatFileSize(att.size) : 'Imagem pela Web (URL)'}
                               </div>
                             </div>
                             <a
                               href={att.dataUrl}
-                              download={att.name}
+                              download={att.dataUrl.startsWith('data:') ? att.name : undefined}
+                              target={att.dataUrl.startsWith('http') ? '_blank' : undefined}
+                              rel={att.dataUrl.startsWith('http') ? 'noopener noreferrer' : undefined}
                               className="inline-flex items-center gap-1 rounded-lg bg-slate-900 px-2.5 py-1.5 text-[11px] font-semibold text-white hover:bg-slate-800 dark:bg-slate-700 dark:hover:bg-slate-600"
                             >
-                              <Download className="h-3 w-3" /> Baixar
+                              <Download className="h-3 w-3" /> {att.dataUrl.startsWith('http') ? 'Abrir' : 'Baixar'}
                             </a>
                           </div>
                         );
@@ -1192,8 +1234,33 @@ export const OutlookInboxModule: React.FC<OutlookInboxModuleProps> = ({
                       </div>
                     )}
 
+                    {replyWebUrlOpen && (
+                      <div className="flex flex-col sm:flex-row gap-2 rounded-xl border border-slate-200 bg-slate-50/80 p-2 dark:border-slate-700 dark:bg-slate-800/60">
+                        <input
+                          type="url"
+                          value={replyWebUrl}
+                          onChange={(e) => setReplyWebUrl(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAttachWebUrl('reply');
+                            }
+                          }}
+                          placeholder="Cole a URL da imagem da web (https://...)"
+                          className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleAttachWebUrl('reply')}
+                          className="inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" /> Anexar URL
+                        </button>
+                      </div>
+                    )}
+
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <input
                           ref={replyFileRef}
                           type="file"
@@ -1208,9 +1275,16 @@ export const OutlookInboxModule: React.FC<OutlookInboxModuleProps> = ({
                         <button
                           type="button"
                           onClick={() => replyFileRef.current?.click()}
-                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 cursor-pointer"
                         >
-                          <Paperclip className="h-3.5 w-3.5" /> Anexar arquivo
+                          <Paperclip className="h-3.5 w-3.5" /> Do Computador
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setReplyWebUrlOpen((v) => !v)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 cursor-pointer"
+                        >
+                          <Globe className="h-3.5 w-3.5" /> Pela Web (URL)
                         </button>
                       </div>
                       <div className="flex items-center gap-2">
@@ -1328,8 +1402,33 @@ export const OutlookInboxModule: React.FC<OutlookInboxModuleProps> = ({
 
             <p className="text-[10px] text-slate-400">Anexos permitidos: {ALLOWED_EXT_HINT}</p>
 
+            {composeWebUrlOpen && (
+              <div className="flex flex-col sm:flex-row gap-2 rounded-xl border border-slate-200 bg-slate-50/80 p-2 dark:border-slate-700 dark:bg-slate-800/60">
+                <input
+                  type="url"
+                  value={composeWebUrl}
+                  onChange={(e) => setComposeWebUrl(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      handleAttachWebUrl('compose');
+                    }
+                  }}
+                  placeholder="Cole a URL da imagem da web (https://...)"
+                  className="flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleAttachWebUrl('compose')}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" /> Anexar URL
+                </button>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3 dark:border-slate-700">
-              <div>
+              <div className="flex flex-wrap items-center gap-1.5">
                 <input
                   ref={composeFileRef}
                   type="file"
@@ -1344,9 +1443,16 @@ export const OutlookInboxModule: React.FC<OutlookInboxModuleProps> = ({
                 <button
                   type="button"
                   onClick={() => composeFileRef.current?.click()}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 cursor-pointer"
                 >
-                  <Paperclip className="h-3.5 w-3.5" /> Anexar do Computador
+                  <Paperclip className="h-3.5 w-3.5" /> Do Computador
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setComposeWebUrlOpen((v) => !v)}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 cursor-pointer"
+                >
+                  <Globe className="h-3.5 w-3.5" /> Pela Web (URL)
                 </button>
               </div>
               <div className="flex items-center gap-2">

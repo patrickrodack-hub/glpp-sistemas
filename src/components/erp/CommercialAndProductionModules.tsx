@@ -26,6 +26,7 @@ import {
   generateSalesReceiptPdf,
 } from '../../lib/pdfExport.ts';
 import { PixPaymentModal } from '../PixPaymentCard.tsx';
+import { BrandImagePicker } from './BrandImagePicker.tsx';
 import type {
   Company,
   Customer,
@@ -862,7 +863,7 @@ export const SalesOrdersModule: React.FC<{ company: Company | null; tenantId: nu
 
       {selectedOrder && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <form onSubmit={saveOrderUpdate} className="w-full max-w-lg rounded-xl bg-white p-6 space-y-4">
+          <form onSubmit={saveOrderUpdate} className="w-full max-w-lg max-h-[90vh] overflow-y-auto rounded-xl bg-white p-6 space-y-4">
             <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
               <h3 className="text-base font-semibold text-zinc-900">
                 Atualizar Pedido {selectedOrder.orderNumber}
@@ -904,17 +905,15 @@ export const SalesOrdersModule: React.FC<{ company: Company | null; tenantId: nu
                 />
               </div>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-zinc-600 mb-1">
-                URL da Prévia da Arte (para aprovação no Portal do Cliente)
-              </label>
-              <input
-                value={trackingForm.artPreviewUrl}
-                onChange={(e) => setTrackingForm({ ...trackingForm, artPreviewUrl: e.target.value })}
-                className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-sm"
-                placeholder="/src/assets/images/..."
-              />
-            </div>
+            <BrandImagePicker
+              label="Prévia da Arte (para aprovação no Portal do Cliente)"
+              helperText="Carregue a imagem da prova digital do computador ou cole a URL da web."
+              value={trackingForm.artPreviewUrl}
+              onChange={(nextVal) => setTrackingForm({ ...trackingForm, artPreviewUrl: nextVal })}
+              variant="artwork"
+              companyName={company?.tradeName || 'Pedido'}
+              compact
+            />
             <div className="flex justify-end gap-2 pt-2">
               <button type="button" onClick={() => setSelectedOrder(null)} className="px-4 py-2 text-xs text-zinc-600 cursor-pointer">
                 Cancelar

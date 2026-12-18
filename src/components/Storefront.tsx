@@ -77,6 +77,7 @@ import {
 } from './StorefrontHeroSlider.tsx';
 import { ProductQuickViewModal, StorefrontProductCard } from './StorefrontProductCard.tsx';
 import { PostPaymentSellerContact } from './PostPaymentSellerContact.tsx';
+import { BrandImagePicker } from './erp/BrandImagePicker.tsx';
 
 interface StorefrontProps {
   company: Company | null;
@@ -968,57 +969,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
             />
           )}
 
-          {/* B. 4-Column Sales Value Strip */}
-          {websiteConfig.showBenefitsBar !== false && (
-          <section className="bg-white border-b border-zinc-200/80">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
-              {[
-                {
-                  icon: QrCode,
-                  title: 'PIX Automático Instantâneo',
-                  desc: 'QR Code completo com valor e confirmação rápida',
-                },
-                {
-                  icon: Sparkles,
-                  title: 'Prova Digital & Restauração',
-                  desc: 'Aprove sua arte ou foto restaurada antes de imprimir',
-                },
-                {
-                  icon: Truck,
-                  title: 'Frete Grátis Corporativo',
-                  desc: 'Envio gratuito para pedidos acima de R$ 450,00',
-                },
-                {
-                  icon: ShieldCheck,
-                  title: 'Produção Acompanhada',
-                  desc: 'Rastreie cada etapa no Portal do Cliente em tempo real',
-                },
-              ].map((item) => {
-                const Icon = item.icon;
-                return (
-                  <div
-                    key={item.title}
-                    className="flex items-start gap-3 group"
-                  >
-                    <div className="w-10 h-10 rounded-[4px] bg-[#EEF0F2] group-hover:bg-[#E74C3C] text-[#2B323C] group-hover:text-white flex items-center justify-center shrink-0 transition-colors duration-200">
-                      <Icon className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <p className="text-xs sm:text-sm font-bold text-[#1F242D] leading-snug">
-                        {item.title}
-                      </p>
-                      <p className="text-[11px] sm:text-xs text-zinc-500 mt-0.5 leading-snug">
-                        {item.desc}
-                      </p>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-          )}
-
-          {/* C. "TODOS OS PRODUTOS" — Flatastic Tabbed Product Showcase */}
+          {/* B. "TODOS OS PRODUTOS" — Flatastic Tabbed Product Showcase */}
           <section
             ref={showcaseRef}
             className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-12 space-y-6"
@@ -1397,11 +1348,14 @@ export const Storefront: React.FC<StorefrontProps> = ({
                     onChange={(e) => setPdpCustomText(e.target.value)}
                     className="w-full rounded-[4px] border border-zinc-300 px-3 py-2 text-xs"
                   />
-                  <input
-                    placeholder="Nome/Link do arquivo de arte ou foto (PDF, JPG, PNG, AI) — opcional agora"
+                  <BrandImagePicker
+                    label="Imagem / Arte de Referência (opcional agora)"
+                    helperText="Envie a foto ou arte do computador/celular ou informe o link (URL) da web."
                     value={pdpFileName}
-                    onChange={(e) => setPdpFileName(e.target.value)}
-                    className="w-full rounded-[4px] border border-zinc-300 px-3 py-2 text-xs"
+                    onChange={setPdpFileName}
+                    variant="artwork"
+                    companyName={company?.tradeName || 'Loja'}
+                    compact
                   />
                   <p className="text-[11px] text-zinc-500">
                     Você também poderá enviar ou aprovar a prova digital depois em Meus Pedidos.
@@ -1962,20 +1916,23 @@ export const Storefront: React.FC<StorefrontProps> = ({
                             )}
 
                             {!o.artApproved && (
-                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                <input
-                                  placeholder="Link ou nome do arquivo (PDF, AI, SVG, PNG)"
+                              <div className="space-y-2.5">
+                                <BrandImagePicker
+                                  label="Enviar Arte / Foto de Personalização"
+                                  helperText="Carregue do computador/celular ou cole a URL de uma imagem da web."
                                   value={draft.fileUrl}
-                                  onChange={(e) =>
+                                  onChange={(nextVal) =>
                                     setArtDrafts({
                                       ...artDrafts,
-                                      [o.id]: { ...draft, fileUrl: e.target.value },
+                                      [o.id]: { ...draft, fileUrl: nextVal },
                                     })
                                   }
-                                  className="rounded-[4px] border border-zinc-300 bg-white px-3 py-2 text-xs"
+                                  variant="artwork"
+                                  companyName={company?.tradeName || 'Pedido'}
+                                  compact
                                 />
                                 <input
-                                  placeholder="Textos personalizados / instruções"
+                                  placeholder="Textos personalizados / instruções para a equipe"
                                   value={draft.instructions}
                                   onChange={(e) =>
                                     setArtDrafts({
@@ -1983,9 +1940,9 @@ export const Storefront: React.FC<StorefrontProps> = ({
                                       [o.id]: { ...draft, instructions: e.target.value },
                                     })
                                   }
-                                  className="rounded-[4px] border border-zinc-300 bg-white px-3 py-2 text-xs"
+                                  className="w-full rounded-[4px] border border-zinc-300 bg-white px-3 py-2 text-xs"
                                 />
-                                <div className="sm:col-span-2 flex flex-wrap gap-2">
+                                <div className="flex flex-wrap gap-2">
                                   <button
                                     type="button"
                                     onClick={() => handleSubmitArt(o.id, false)}

@@ -742,6 +742,7 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
     acquisitionCost: 15,
     supplierId: '',
     location: 'Estante A1',
+    imageUrl: '',
   });
 
   const [moveForm, setMoveForm] = useState({
@@ -779,6 +780,18 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
     });
     if (res.ok) {
       setShowNewMat(false);
+      setMatForm({
+        description: '',
+        category: 'Papéis Especiais',
+        unit: 'fl',
+        quantity: 50,
+        minStock: 20,
+        maxStock: 200,
+        acquisitionCost: 15,
+        supplierId: '',
+        location: 'Estante A1',
+        imageUrl: '',
+      });
       await loadAll();
     }
   };
@@ -902,6 +915,17 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
               </option>
             ))}
           </select>
+          <div className="md:col-span-4">
+            <BrandImagePicker
+              label="Foto / Imagem da Matéria-Prima (Opcional)"
+              helperText="Carregue uma foto do insumo do computador ou informe uma URL da web."
+              value={matForm.imageUrl}
+              onChange={(nextVal) => setMatForm({ ...matForm, imageUrl: nextVal })}
+              variant="product"
+              companyName={company?.tradeName || 'Estoque'}
+              compact
+            />
+          </div>
           <div className="md:col-span-4 flex justify-end gap-2">
             <button type="button" onClick={() => setShowNewMat(false)} className="px-4 py-2 text-xs text-zinc-600 cursor-pointer">
               Cancelar
@@ -999,8 +1023,19 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
                 return (
                   <tr key={rm.id} className="hover:bg-zinc-50/70">
                     <td className="py-3 px-4">
-                      <p className="font-medium text-zinc-900">{rm.description}</p>
-                      <p className="text-xs text-zinc-500 font-mono-num">{rm.code}</p>
+                      <div className="flex items-center gap-2.5">
+                        {rm.imageUrl && (
+                          <ImageWithFallback
+                            src={rm.imageUrl}
+                            alt={rm.description}
+                            className="w-9 h-9 rounded-lg object-cover border border-zinc-200 shrink-0"
+                          />
+                        )}
+                        <div>
+                          <p className="font-medium text-zinc-900">{rm.description}</p>
+                          <p className="text-xs text-zinc-500 font-mono-num">{rm.code}</p>
+                        </div>
+                      </div>
                     </td>
                     <td className="py-3 px-4 text-xs text-zinc-600">
                       {rm.category} · {rm.location}

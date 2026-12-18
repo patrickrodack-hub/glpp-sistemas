@@ -384,17 +384,6 @@ export const WebsiteBuilderModule: React.FC<WebsiteBuilderModuleProps> = ({
                 />
                 Exibir Banner Animado no topo da Loja
               </label>
-              <label className="flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={config.showBenefitsBar !== false}
-                  onChange={(e) =>
-                    setConfig((prev) => ({ ...prev, showBenefitsBar: e.target.checked }))
-                  }
-                  className="rounded"
-                />
-                Exibir Barra de Benefícios (PIX, Envio, Garantia)
-              </label>
             </div>
           </div>
         </div>

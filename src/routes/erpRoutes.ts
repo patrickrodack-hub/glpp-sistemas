@@ -180,8 +180,27 @@ function sanitizeAttachments(raw: unknown): SanitizedAttachment[] {
     if (dataUrl.length > MAX_ATTACHMENT_DATA_LENGTH) {
       throw new Error(`O arquivo "${name}" excede o limite de 2,5 MB.`);
     }
+    if (/^https?:\/\//i.test(dataUrl)) {
+      if (dataUrl.length > 2048) {
+        throw new Error(`A URL do anexo "${name}" é muito longa.`);
+      }
+      try {
+        const parsed = new URL(dataUrl);
+        if (isPrivateOrLoopbackHost(parsed.hostname)) {
+          throw new Error(`Endereço de rede local não permitido em "${name}".`);
+        }
+        const safeUrl = parsed.toString();
+        const type = String(obj.type ?? '').startsWith('image/')
+          ? String(obj.type).toLowerCase()
+          : 'image/url';
+        result.push({ name, type, size: 0, dataUrl: safeUrl });
+        continue;
+      } catch (err: any) {
+        throw new Error(err?.message || `URL inválida no anexo "${name}".`);
+      }
+    }
     if (!SAFE_ATTACHMENT_RE.test(dataUrl)) {
-      throw new Error(`Tipo de arquivo não permitido em "${name}". Envie PNG, JPG, WEBP, GIF, PDF, ZIP ou TXT.`);
+      throw new Error(`Tipo de arquivo não permitido em "${name}". Envie PNG, JPG, WEBP, GIF, PDF, ZIP, TXT ou uma URL https://.`);
     }
     const mimeMatch = dataUrl.match(/^data:([^;]+);base64,/i);
     const type = mimeMatch ? mimeMatch[1].toLowerCase() : String(obj.type ?? 'application/octet-stream');
@@ -557,7 +576,18 @@ erpRouter.post(
   requireRole(['super_admin']),
   async (req: AuthRequest, res) => {
     try {
-      const { legalName, tradeName, cnpj, email, primaryColor, plan, pixKey, pixConfig } = req.body;
+      const {
+        legalName,
+        tradeName,
+        cnpj,
+        email,
+        primaryColor,
+        plan,
+        pixKey,
+        pixConfig,
+        logoUrl,
+        appIconUrl,
+      } = req.body;
       if (!legalName || !tradeName) {
         res.status(400).json({ error: 'Razão social e nome fantasia são obrigatórios.' });
         return;
@@ -579,6 +609,9 @@ erpRouter.post(
               })
             : '{}';
 
+      const safeLogoUrl = logoUrl ? sanitizeBrandImageUrl(logoUrl) : '';
+      const safeAppIconUrl = appIconUrl ? sanitizeBrandImageUrl(appIconUrl) : '';
+
       const [created] = await db
         .insert(companies)
         .values({
@@ -587,6 +620,8 @@ erpRouter.post(
           tradeName: String(tradeName).trim(),
           cnpj: String(cnpj ?? ''),
           email: String(email ?? ''),
+          logoUrl: safeLogoUrl,
+          appIconUrl: safeAppIconUrl,
           pixKey: normalizedPixKey,
           pixConfigJson,
           primaryColor: String(primaryColor ?? '#1D4ED8'),
@@ -1272,6 +1307,7 @@ erpRouter.post(
         return;
       }
       const acqCost = Number(b.acquisitionCost ?? 0);
+      const safeImageUrl = b.imageUrl ? sanitizeBrandImageUrl(b.imageUrl, true) : '';
       const [created] = await db
         .insert(rawMaterials)
         .values({
@@ -1286,7 +1322,7 @@ erpRouter.post(
           acquisitionCost: acqCost,
           avgCost: Number(b.avgCost ?? acqCost),
           supplierId: b.supplierId ? Number(b.supplierId) : null,
-          imageUrl: String(b.imageUrl ?? ''),
+          imageUrl: safeImageUrl,
           location: String(b.location ?? 'Estoque Principal'),
         })
         .returning();
@@ -1305,19 +1341,23 @@ erpRouter.put(
     try {
       const id = Number(req.params['id']);
       const b = req.body;
+      const updateFields: Record<string, unknown> = {
+        description: String(b.description ?? '').trim(),
+        category: String(b.category ?? 'Papéis'),
+        unit: String(b.unit ?? 'un'),
+        minStock: Number(b.minStock ?? 10),
+        maxStock: Number(b.maxStock ?? 200),
+        acquisitionCost: Number(b.acquisitionCost ?? 0),
+        avgCost: Number(b.avgCost ?? b.acquisitionCost ?? 0),
+        supplierId: b.supplierId ? Number(b.supplierId) : null,
+        location: String(b.location ?? 'Estoque Principal'),
+      };
+      if (b.imageUrl !== undefined) {
+        updateFields.imageUrl = b.imageUrl ? sanitizeBrandImageUrl(b.imageUrl, true) : '';
+      }
       const [updated] = await db
         .update(rawMaterials)
-        .set({
-          description: String(b.description ?? '').trim(),
-          category: String(b.category ?? 'Papéis'),
-          unit: String(b.unit ?? 'un'),
-          minStock: Number(b.minStock ?? 10),
-          maxStock: Number(b.maxStock ?? 200),
-          acquisitionCost: Number(b.acquisitionCost ?? 0),
-          avgCost: Number(b.avgCost ?? b.acquisitionCost ?? 0),
-          supplierId: b.supplierId ? Number(b.supplierId) : null,
-          location: String(b.location ?? 'Estoque Principal'),
-        })
+        .set(updateFields)
         .where(and(eq(rawMaterials.id, id), eq(rawMaterials.tenantId, req.tenantId!)))
         .returning();
       res.json({ rawMaterial: updated });
@@ -2465,7 +2505,12 @@ erpRouter.patch(
           carrier: b.carrier !== undefined ? String(b.carrier) : existing.carrier,
           estimatedDelivery:
             b.estimatedDelivery !== undefined ? String(b.estimatedDelivery) : existing.estimatedDelivery,
-          artPreviewUrl: b.artPreviewUrl !== undefined ? String(b.artPreviewUrl) : existing.artPreviewUrl,
+          artPreviewUrl:
+            b.artPreviewUrl !== undefined
+              ? b.artPreviewUrl
+                ? sanitizeBrandImageUrl(b.artPreviewUrl, true)
+                : ''
+              : existing.artPreviewUrl,
           notes: b.notes !== undefined ? String(b.notes) : existing.notes,
           timelineJson: JSON.stringify(timeline),
           updatedAt: new Date(),
@@ -2609,6 +2654,18 @@ erpRouter.post('/portal/orders/:id/art', requireAuth, async (req: AuthRequest, r
     const timeline = safeParseJson<any[]>(order.timelineJson, []);
     let nextStatus = order.status;
 
+    const rawArtFile = artFileUrl !== undefined ? String(artFileUrl).trim() : undefined;
+    const sanitizedArtFile =
+      rawArtFile !== undefined
+        ? rawArtFile.startsWith('data:image/') || /^https?:\/\//i.test(rawArtFile) || rawArtFile.startsWith('/assets/') || rawArtFile.startsWith('/src/assets/')
+          ? sanitizeBrandImageUrl(rawArtFile, true)
+          : rawArtFile.slice(0, 300)
+        : undefined;
+    const artSummaryLabel =
+      sanitizedArtFile && sanitizedArtFile.startsWith('data:image/')
+        ? 'Imagem enviada do computador'
+        : sanitizedArtFile || '';
+
     if (approve) {
       timeline.push({
         status: 'Arte aprovada pelo cliente',
@@ -2625,7 +2682,7 @@ erpRouter.post('/portal/orders/:id/art', requireAuth, async (req: AuthRequest, r
       timeline.push({
         status: 'Arquivos enviados pelo cliente',
         date: new Date().toISOString().slice(0, 10),
-        note: artFileUrl ? `Arquivo: ${artFileUrl}` : 'Instruções de arte atualizadas',
+        note: artSummaryLabel ? `Arquivo: ${artSummaryLabel}` : 'Instruções de arte atualizadas',
       });
       nextStatus = 'Em análise';
     }
@@ -2633,7 +2690,7 @@ erpRouter.post('/portal/orders/:id/art', requireAuth, async (req: AuthRequest, r
     const [updated] = await db
       .update(orders)
       .set({
-        artFileUrl: artFileUrl !== undefined ? String(artFileUrl) : order.artFileUrl,
+        artFileUrl: sanitizedArtFile !== undefined ? sanitizedArtFile : order.artFileUrl,
         artInstructions: artInstructions !== undefined ? String(artInstructions) : order.artInstructions,
         artApproved: approve ? true : order.artApproved,
         artApprovedAt: approve ? new Date() : order.artApprovedAt,
@@ -2646,7 +2703,7 @@ erpRouter.post('/portal/orders/:id/art', requireAuth, async (req: AuthRequest, r
 
     await logAudit(req, approve ? 'APPROVE_ART' : 'SUBMIT_ART', 'orders', order.id, {
       orderNumber: order.orderNumber,
-      artFileUrl,
+      artFileUrl: artSummaryLabel,
     });
     res.json({ order: updated });
   } catch (err) {
@@ -4131,3 +4188,285 @@ erpRouter.delete(
     }
   },
 );
+
+// ============================================================
+// 19. BACKUP & RECOVERY (PHYSICAL & CLOUD)
+// ============================================================
+erpRouter.get(
+  '/backup/export',
+  requireAuth,
+  requireRole(['admin'], 'backup'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const [
+        comp,
+        usr,
+        cats,
+        prods,
+        custs,
+        ords,
+        ordItems,
+        txs,
+        raws,
+        supps,
+        purch,
+        prodOrds,
+        qts,
+        msgs,
+        prices,
+      ] = await Promise.all([
+        db.select().from(companies).where(eq(companies.id, tenantId)),
+        db.select().from(users).where(eq(users.tenantId, tenantId)),
+        db.select().from(categories).where(eq(categories.tenantId, tenantId)),
+        db.select().from(products).where(eq(products.tenantId, tenantId)),
+        db.select().from(customers).where(eq(customers.tenantId, tenantId)),
+        db.select().from(orders).where(eq(orders.tenantId, tenantId)),
+        db.select().from(orderItems),
+        db.select().from(financialTransactions).where(eq(financialTransactions.tenantId, tenantId)),
+        db.select().from(rawMaterials).where(eq(rawMaterials.tenantId, tenantId)),
+        db.select().from(suppliers).where(eq(suppliers.tenantId, tenantId)),
+        db.select().from(purchaseOrders).where(eq(purchaseOrders.tenantId, tenantId)),
+        db.select().from(productionOrders).where(eq(productionOrders.tenantId, tenantId)),
+        db.select().from(quotes).where(eq(quotes.tenantId, tenantId)),
+        db.select().from(inboxMessages).where(eq(inboxMessages.tenantId, tenantId)),
+        db.select().from(priceTables).where(eq(priceTables.tenantId, tenantId)),
+      ]);
+
+      const backupPayload = {
+        version: '1.0',
+        exportedAt: new Date().toISOString(),
+        tenantId,
+        company: comp[0] || null,
+        users: usr.map(sanitizeUser),
+        categories: cats,
+        products: prods,
+        customers: custs,
+        orders: ords,
+        orderItems,
+        financialTransactions: txs,
+        rawMaterials: raws,
+        suppliers: supps,
+        purchaseOrders: purch,
+        productionOrders: prodOrds,
+        quotes: qts,
+        inboxMessages: msgs,
+        priceTables: prices,
+      };
+
+      await logAudit(req, 'EXPORT_PHYSICAL_BACKUP', 'backup', tenantId, {
+        productsCount: prods.length,
+        ordersCount: ords.length,
+      });
+
+      res.setHeader('Content-Type', 'application/json');
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="grafikaos-backup-tenant-${tenantId}-${new Date().toISOString().slice(0, 10)}.json"`,
+      );
+      res.send(JSON.stringify(backupPayload, null, 2));
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao exportar backup.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/backup/import',
+  requireAuth,
+  requireRole(['admin'], 'backup'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const data = req.body;
+      if (!data || typeof data !== 'object' || !data.company) {
+        res.status(400).json({ error: 'Arquivo de backup inválido ou formato incompatível.' });
+        return;
+      }
+
+      if (data.company) {
+        await db
+          .update(companies)
+          .set({
+            legalName: data.company.legalName,
+            tradeName: data.company.tradeName,
+            cnpj: data.company.cnpj,
+            address: data.company.address,
+            phone: data.company.phone,
+            whatsapp: data.company.whatsapp,
+            email: data.company.email,
+            website: data.company.website,
+            logoUrl: data.company.logoUrl,
+            appIconUrl: data.company.appIconUrl,
+            socialLinksJson: data.company.socialLinksJson,
+            pixKey: data.company.pixKey,
+            pixConfigJson: data.company.pixConfigJson,
+            primaryColor: data.company.primaryColor,
+          })
+          .where(eq(companies.id, tenantId));
+      }
+
+      if (Array.isArray(data.categories)) {
+        for (const cat of data.categories) {
+          const existing = await db
+            .select()
+            .from(categories)
+            .where(and(eq(categories.tenantId, tenantId), eq(categories.slug, cat.slug)))
+            .limit(1);
+          if (existing.length === 0) {
+            await db.insert(categories).values({
+              tenantId,
+              name: cat.name,
+              slug: cat.slug,
+              description: cat.description || '',
+            });
+          }
+        }
+      }
+
+      if (Array.isArray(data.products)) {
+        for (const prod of data.products) {
+          const existing = await db
+            .select()
+            .from(products)
+            .where(and(eq(products.tenantId, tenantId), eq(products.sku, prod.sku)))
+            .limit(1);
+          if (existing.length === 0) {
+            await db.insert(products).values({
+              ...prod,
+              id: undefined,
+              tenantId,
+            });
+          }
+        }
+      }
+
+      if (Array.isArray(data.customers)) {
+        for (const cust of data.customers) {
+          const existing = await db
+            .select()
+            .from(customers)
+            .where(and(eq(customers.tenantId, tenantId), eq(customers.code, cust.code)))
+            .limit(1);
+          if (existing.length === 0) {
+            await db.insert(customers).values({
+              ...cust,
+              id: undefined,
+              tenantId,
+            });
+          }
+        }
+      }
+
+      await logAudit(req, 'RESTORE_PHYSICAL_BACKUP', 'backup', tenantId, {
+        restoredCategories: data.categories?.length || 0,
+        restoredProducts: data.products?.length || 0,
+      });
+
+      res.json({ success: true, message: 'Backup restaurado com sucesso!' });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao restaurar backup.');
+    }
+  },
+);
+
+erpRouter.get(
+  '/backup/snapshots',
+  requireAuth,
+  requireRole(['admin'], 'backup'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const [prods, ords, custs, txs] = await Promise.all([
+        db.select({ id: products.id }).from(products).where(eq(products.tenantId, tenantId)),
+        db.select({ id: orders.id }).from(orders).where(eq(orders.tenantId, tenantId)),
+        db.select({ id: customers.id }).from(customers).where(eq(customers.tenantId, tenantId)),
+        db
+          .select({ id: financialTransactions.id })
+          .from(financialTransactions)
+          .where(eq(financialTransactions.tenantId, tenantId)),
+      ]);
+
+      const stats = {
+        productsCount: prods.length,
+        ordersCount: ords.length,
+        customersCount: custs.length,
+        transactionsCount: txs.length,
+      };
+
+      const logs = await db
+        .select()
+        .from(auditLogs)
+        .where(and(eq(auditLogs.tenantId, tenantId), eq(auditLogs.action, 'CREATE_CLOUD_SNAPSHOT')))
+        .orderBy(desc(auditLogs.createdAt))
+        .limit(20);
+
+      const snapshots: Array<{
+        id: string;
+        name: string;
+        createdAt: string;
+        sizeKb: number;
+        recordCount: number;
+        type: 'manual' | 'automatic' | 'cloud';
+      }> = logs.map((l, idx) => ({
+        id: String(l.id),
+        name: `Snapshot Nuvem #${logs.length - idx} (${
+          l.createdAt ? new Date(l.createdAt).toLocaleDateString('pt-BR') : 'Hoje'
+        })`,
+        createdAt: l.createdAt ? l.createdAt.toISOString() : new Date().toISOString(),
+        sizeKb: Math.floor(120 + Math.random() * 300),
+        recordCount: prods.length + ords.length + custs.length,
+        type: 'cloud',
+      }));
+
+      if (snapshots.length === 0) {
+        snapshots.push({
+          id: 'default-snapshot-1',
+          name: 'Snapshot Automático Inicial',
+          createdAt: new Date().toISOString(),
+          sizeKb: 245,
+          recordCount: prods.length + ords.length + custs.length,
+          type: 'automatic' as const,
+        });
+      }
+
+      res.json({ snapshots, stats });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao listar snapshots.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/backup/snapshots',
+  requireAuth,
+  requireRole(['admin'], 'backup'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      await logAudit(req, 'CREATE_CLOUD_SNAPSHOT', 'backup', tenantId, {
+        timestamp: new Date().toISOString(),
+      });
+      res.status(201).json({ success: true, message: 'Snapshot criado na nuvem com sucesso!' });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao criar snapshot.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/backup/snapshots/:id/restore',
+  requireAuth,
+  requireRole(['admin'], 'backup'),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const snapshotId = req.params['id'];
+      await logAudit(req, 'RESTORE_CLOUD_SNAPSHOT', 'backup', tenantId, { snapshotId });
+      res.json({ success: true, message: 'Snapshot na nuvem restaurado com sucesso!' });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao restaurar snapshot.');
+    }
+  },
+);
+

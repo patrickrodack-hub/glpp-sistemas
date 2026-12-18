@@ -5,6 +5,7 @@ import {
   Calculator,
   ChevronRight,
   ClipboardList,
+  Database,
   Factory,
   FileBarChart2,
   FileText,
@@ -57,6 +58,7 @@ import {
 import { PWAInstallButton } from '../PWAInstall.tsx';
 import { OutlookInboxModule } from './OutlookInboxModule.tsx';
 import { WebsiteBuilderModule } from './WebsiteBuilderModule.tsx';
+import { BackupModule } from './BackupModule.tsx';
 import { apiFetch } from '../../lib/api.ts';
 
 interface ErpShellProps {
@@ -97,6 +99,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'website', label: 'Web Site & Banners', group: 'Administração', icon: LayoutTemplate, roles: ['super_admin', 'admin'] },
   { id: 'company', label: 'Empresa & PIX', group: 'Administração', icon: Building2, roles: ['super_admin', 'admin'] },
   { id: 'security', label: 'Usuários & Auditoria', group: 'Administração', icon: Shield, roles: ['super_admin', 'admin'] },
+  { id: 'backup', label: 'Backup & Segurança', group: 'Administração', icon: Database, roles: ['super_admin', 'admin'] },
   { id: 'superadmin', label: 'SaaS Multiempresa', group: 'Superadmin', icon: Globe, roles: ['super_admin'] },
 ];
 
@@ -230,6 +233,8 @@ export const ErpShell: React.FC<ErpShellProps> = ({
         );
       case 'security':
         return <SecurityAndUsersModule tenantId={activeTenantId} currentUser={user} />;
+      case 'backup':
+        return <BackupModule company={company} tenantId={activeTenantId} />;
       case 'superadmin':
         return (
           <SuperAdminSaasModule

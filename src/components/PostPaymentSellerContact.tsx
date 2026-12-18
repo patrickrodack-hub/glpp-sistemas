@@ -1,9 +1,11 @@
 import React, { useRef, useState } from 'react';
 import {
   CheckCircle2,
+  Globe,
   Mail,
   MessageCircle,
   Paperclip,
+  Plus,
   Send,
   Upload,
   X,
@@ -66,6 +68,8 @@ export const PostPaymentSellerContact: React.FC<PostPaymentSellerContactProps> =
   const [sending, setSending] = useState(false);
   const [sentChannel, setSentChannel] = useState<string | null>(null);
   const [error, setError] = useState('');
+  const [showWebUrlInput, setShowWebUrlInput] = useState(false);
+  const [webUrlDraft, setWebUrlDraft] = useState('');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const sellerWhatsAppRaw = (company?.whatsapp || company?.phone || '').trim();
@@ -104,6 +108,44 @@ export const PostPaymentSellerContact: React.FC<PostPaymentSellerContactProps> =
     } catch (err: any) {
       setError(err.message || 'Erro ao ler arquivos selecionados.');
     }
+  };
+
+  const handleAddWebUrl = () => {
+    setError('');
+    const trimmed = webUrlDraft.trim();
+    if (!trimmed) return;
+    if (!/^https?:\/\//i.test(trimmed)) {
+      setError('A URL da imagem da web deve começar com https:// ou http://');
+      return;
+    }
+    if (attachments.length >= 5) {
+      setError('Máximo de 5 anexos por envio.');
+      return;
+    }
+    let displayName = 'imagem-web.jpg';
+    try {
+      const parsed = new URL(trimmed);
+      const lastSegment = parsed.pathname.split('/').filter(Boolean).pop();
+      if (lastSegment) {
+        displayName = decodeURIComponent(lastSegment).slice(0, 80);
+      } else {
+        displayName = parsed.hostname;
+      }
+    } catch {
+      setError('Informe uma URL válida (ex.: https://site.com/imagem.png).');
+      return;
+    }
+    setAttachments((prev) => [
+      ...prev,
+      {
+        name: displayName,
+        type: 'image/url',
+        size: 0,
+        dataUrl: trimmed,
+      },
+    ]);
+    setWebUrlDraft('');
+    setShowWebUrlInput(false);
   };
 
   const handleSendToSellerInbox = async (channel: 'portal' | 'whatsapp' | 'email' = 'portal') => {
@@ -191,32 +233,83 @@ export const PostPaymentSellerContact: React.FC<PostPaymentSellerContactProps> =
             className="inline-flex items-center gap-1.5 rounded-lg border border-dashed border-slate-400 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
-            Anexar Arquivos do Computador / Celular (até 5)
+            Do Computador / Celular (até 5)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowWebUrlInput((v) => !v);
+              setError('');
+            }}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 py-2 text-xs font-semibold text-slate-700 cursor-pointer"
+          >
+            <Globe className="w-3.5 h-3.5 text-indigo-600" />
+            Pela Web (URL)
           </button>
           <span className="text-[11px] text-slate-500">
-            PNG, JPG, WEBP, PDF ou ZIP (máx. 2,5 MB por arquivo)
+            PNG, JPG, WEBP, PDF, ZIP ou link direto (https://...)
           </span>
         </div>
 
+        {showWebUrlInput && (
+          <div className="flex flex-col sm:flex-row gap-2 rounded-lg border border-slate-200 bg-white p-2.5">
+            <input
+              type="url"
+              value={webUrlDraft}
+              onChange={(e) => setWebUrlDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleAddWebUrl();
+                }
+              }}
+              placeholder="Cole a URL da imagem ou arte da web (https://...)"
+              className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs text-slate-800 focus:border-indigo-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={handleAddWebUrl}
+              className="inline-flex items-center justify-center gap-1 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Anexar URL
+            </button>
+          </div>
+        )}
+
         {attachments.length > 0 && (
           <div className="flex flex-wrap gap-2">
-            {attachments.map((att, idx) => (
-              <span
-                key={`${att.name}-${idx}`}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-medium text-slate-700 shadow-2xs"
-              >
-                <Paperclip className="w-3 h-3 text-indigo-600" />
-                <span className="max-w-[180px] truncate">{att.name}</span>
-                <button
-                  type="button"
-                  onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
-                  className="text-rose-500 hover:text-rose-700 cursor-pointer"
-                  aria-label="Remover arquivo"
+            {attachments.map((att, idx) => {
+              const isImg =
+                att.type.startsWith('image/') ||
+                att.dataUrl.startsWith('data:image/') ||
+                /^https?:\/\//i.test(att.dataUrl);
+              return (
+                <span
+                  key={`${att.name}-${idx}`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 shadow-2xs"
                 >
-                  <X className="w-3 h-3" />
-                </button>
-              </span>
-            ))}
+                  {isImg ? (
+                    <img
+                      src={att.dataUrl}
+                      alt={att.name}
+                      className="w-5 h-5 rounded object-cover border border-slate-200 shrink-0"
+                    />
+                  ) : (
+                    <Paperclip className="w-3 h-3 text-indigo-600" />
+                  )}
+                  <span className="max-w-[180px] truncate">{att.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => setAttachments((prev) => prev.filter((_, i) => i !== idx))}
+                    className="text-rose-500 hover:text-rose-700 cursor-pointer"
+                    aria-label="Remover arquivo"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              );
+            })}
           </div>
         )}
       </div>

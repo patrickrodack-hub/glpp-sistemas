@@ -32,6 +32,7 @@ export const ALL_ERP_MODULES = [
   'website',
   'company',
   'security',
+  'backup',
 ] as const;
 
 export type ErpPermissionModule = (typeof ALL_ERP_MODULES)[number] | 'superadmin';

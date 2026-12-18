@@ -1821,6 +1821,8 @@ export const SuperAdminSaasModule: React.FC<{
     email: '',
     plan: 'Pro',
     primaryColor: '#0F766E',
+    logoUrl: '',
+    appIconUrl: '',
     pixKeyType: 'cnpj' as PixKeyType,
     pixKey: '',
     pixMerchantName: '',
@@ -1848,6 +1850,8 @@ export const SuperAdminSaasModule: React.FC<{
         email: form.email,
         plan: form.plan,
         primaryColor: form.primaryColor,
+        logoUrl: form.logoUrl,
+        appIconUrl: form.appIconUrl,
         city: form.pixMerchantCity,
         pixKey: form.pixKey.trim(),
         pixConfig: {
@@ -1870,6 +1874,8 @@ export const SuperAdminSaasModule: React.FC<{
         email: '',
         plan: 'Pro',
         primaryColor: '#0F766E',
+        logoUrl: '',
+        appIconUrl: '',
         pixKeyType: 'cnpj',
         pixKey: '',
         pixMerchantName: '',
@@ -1913,6 +1919,28 @@ export const SuperAdminSaasModule: React.FC<{
             <input type="color" value={form.primaryColor} onChange={(e) => setForm({ ...form, primaryColor: e.target.value })} className="h-9 w-11 rounded border border-zinc-300 cursor-pointer" />
             <input value={form.primaryColor} onChange={(e) => setForm({ ...form, primaryColor: e.target.value })} className="flex-1 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-mono-num" placeholder="#0F766E" />
           </div>
+        </div>
+
+        {/* Logotipo e Ícone da Nova Empresa (Computador ou Web) */}
+        <div className="pt-3 border-t border-zinc-100 grid grid-cols-1 md:grid-cols-2 gap-3">
+          <BrandImagePicker
+            label="Logotipo da Empresa (Opcional)"
+            helperText="Carregue do computador ou informe a URL da web."
+            value={form.logoUrl}
+            onChange={(nextVal) => setForm({ ...form, logoUrl: nextVal })}
+            variant="logo"
+            companyName={form.tradeName || 'Nova Empresa'}
+            compact
+          />
+          <BrandImagePicker
+            label="Ícone do App / Favicon (Opcional)"
+            helperText="Carregue do computador ou informe a URL da web."
+            value={form.appIconUrl}
+            onChange={(nextVal) => setForm({ ...form, appIconUrl: nextVal })}
+            variant="icon"
+            companyName={form.tradeName || 'Nova Empresa'}
+            compact
+          />
         </div>
 
         {/* Área do PIX da Contratante */}
