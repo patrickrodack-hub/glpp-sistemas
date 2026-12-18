@@ -11,7 +11,9 @@ import {
 } from 'recharts';
 import {
   Building2,
+  Check,
   CheckCircle2,
+  Copy,
   FileDown,
   FileSpreadsheet,
   Plus,
@@ -22,6 +24,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
+import { buildTenantUrl } from '../../lib/api.ts';
 import { authFetch } from '../../lib/firebase.ts';
 import { formatCurrency, formatDate, parseJsonSafe } from '../../lib/format.ts';
 import { parseSocialLinks } from '../../lib/socialLinks.ts';
@@ -870,9 +873,23 @@ export const CompanySettingsModule: React.FC<{
               <span className="font-mono-num">{company.slug}</span>) são exibidos e salvos neste ID.
             </span>
           </div>
-          <span className="font-mono-num text-[11px] text-slate-500">
-            Link exclusivo: <strong className="text-slate-800">{`/?tenant=${company.id}`}</strong>
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="font-mono-num text-[11px] text-slate-500">
+              Link exclusivo:{' '}
+              <strong className="text-slate-800 select-all">{buildTenantUrl(company.id)}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                const fullUrl = buildTenantUrl(company.id);
+                navigator.clipboard?.writeText(fullUrl).catch(() => {});
+                setMsg(`Link exclusivo copiado: ${fullUrl}`);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <Copy className="w-3 h-3" /> Copiar Link
+            </button>
+          </div>
         </div>
       )}
 
@@ -1814,6 +1831,7 @@ export const SuperAdminSaasModule: React.FC<{
   onSwitchTenant: (id: number) => void;
 }> = ({ activeTenantId, onSwitchTenant }) => {
   const [companies, setCompanies] = useState<Company[]>([]);
+  const [copiedCompanyId, setCopiedCompanyId] = useState<number | null>(null);
   const [form, setForm] = useState({
     legalName: '',
     tradeName: '',
@@ -2004,13 +2022,40 @@ export const SuperAdminSaasModule: React.FC<{
             <div key={c.id} className="rounded-xl border border-zinc-200 bg-white p-5 flex flex-col justify-between gap-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <Building2 className="w-4 h-4 text-zinc-600 shrink-0" />
-                    <h3 className="text-base font-semibold text-zinc-900 truncate">{c.tradeName}</h3>
-                  </div>
-                  <p className="text-xs text-zinc-500 mt-0.5 truncate">
-                    {c.legalName} · {c.cnpj || 'CNPJ não informado'}
-                  </p>
+                    <div className="flex items-center gap-2">
+                      <Building2 className="w-4 h-4 text-zinc-600 shrink-0" />
+                      <h3 className="text-base font-semibold text-zinc-900 truncate">{c.tradeName}</h3>
+                      <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-mono-num font-bold text-white shrink-0">
+                        ID #{c.id}
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-500 mt-0.5 truncate">
+                      {c.legalName} · {c.cnpj || 'CNPJ não informado'}
+                    </p>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-zinc-600">
+                      <span className="font-mono-num truncate max-w-[260px] text-zinc-700" title={buildTenantUrl(c.id)}>
+                        {buildTenantUrl(c.id)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(buildTenantUrl(c.id)).catch(() => {});
+                          setCopiedCompanyId(c.id);
+                          window.setTimeout(() => setCopiedCompanyId((prev) => (prev === c.id ? null : prev)), 2200);
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-semibold text-zinc-700 hover:bg-zinc-100 cursor-pointer"
+                      >
+                        {copiedCompanyId === c.id ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-600" /> Copiado
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3" /> Copiar Link
+                          </>
+                        )}
+                      </button>
+                    </div>
                   <p className="text-xs text-zinc-600 mt-1">
                     Plano <strong>{c.plan}</strong> · Assinatura:{' '}
                     <span className={c.subscriptionStatus === 'active' ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'}>

@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Company } from '../types.ts';
+import { buildTenantUrl, syncTenantInBrowserUrl } from '../lib/api.ts';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -161,13 +162,17 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   if (isInstalled) return null;
 
   const brandName = (company?.tradeName || company?.legalName || 'Aplicativo').trim();
+  const exclusiveTenantUrl = buildTenantUrl(company?.id);
   const previewIcon = company?.appIconUrl
     ? company.appIconUrl
     : company?.id
-      ? `/api/company/icon?tenantId=${company.id}`
+      ? `/api/company/icon?tenant=${company.id}`
       : '/pwa-192x192.png';
 
   const handleClick = async () => {
+    if (company?.id) {
+      syncTenantInBrowserUrl(company.id);
+    }
     if (isInstallable) {
       const ok = await install();
       if (!ok) setModalOpen(true);
@@ -177,12 +182,26 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   };
 
   const handleCopyCurrentLink = async () => {
+    const linkToCopy = buildTenantUrl(company?.id);
     try {
-      await navigator.clipboard.writeText(window.location.href);
+      await navigator.clipboard.writeText(linkToCopy);
       setCopiedUrl(true);
       window.setTimeout(() => setCopiedUrl(false), 2500);
     } catch {
-      // Clipboard fallback ignored
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = linkToCopy;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        setCopiedUrl(true);
+        window.setTimeout(() => setCopiedUrl(false), 2500);
+      } catch {
+        // Clipboard fallback ignored
+      }
     }
   };
 
@@ -246,6 +265,28 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {/* SaaS Tenant Exclusive Link Banner */}
+            {company?.id && (
+              <div className="rounded-xl border border-slate-200 bg-slate-50/90 px-3 py-2.5 dark:border-slate-700 dark:bg-slate-800/70 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                    Link exclusivo vinculado ao ID SaaS #{company.id}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyCurrentLink}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-600 hover:text-blue-700 cursor-pointer dark:text-blue-400"
+                  >
+                    {copiedUrl ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    {copiedUrl ? 'Copiado!' : 'Copiar'}
+                  </button>
+                </div>
+                <p className="font-mono-num text-[11px] text-slate-800 dark:text-slate-200 break-all select-all">
+                  {exclusiveTenantUrl}
+                </p>
+              </div>
+            )}
 
             {/* OS-Specific Instructions */}
             {isInstallable ? (

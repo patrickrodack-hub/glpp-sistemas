@@ -13,37 +13,9 @@ export default defineConfig(() => {
       VitePWA({
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
-        manifest: {
-          id: '/',
-          name: 'GrafikaOS — Loja & ERP Gráfico',
-          short_name: 'GrafikaOS',
-          description: 'Loja virtual de artes digitais e impressas, portal do cliente e ERP gráfico multiempresa.',
-          theme_color: '#111317',
-          background_color: '#FAF9F7',
-          display: 'standalone',
-          start_url: '/',
-          scope: '/',
-          icons: [
-            {
-              src: '/pwa-192x192.png',
-              sizes: '192x192',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'any',
-            },
-            {
-              src: '/pwa-maskable-512x512.png',
-              sizes: '512x512',
-              type: 'image/png',
-              purpose: 'maskable',
-            },
-          ],
-        },
+        // Dynamic per-tenant SaaS manifest is injected synchronously in index.html (/api/manifest.webmanifest?tenant=ID)
+        // so installed PWAs always open with the exact SaaS tenant ID, name, theme and icon.
+        manifest: false,
         workbox: {
           skipWaiting: true,
           clientsClaim: true,

@@ -152,16 +152,31 @@ export const Storefront: React.FC<StorefrontProps> = ({
   const showcaseRef = useRef<HTMLElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Persisted Wishlist (Favoritos)
+  // Persisted Wishlist (Favoritos) — strictly isolated per SaaS tenant ID
+  const wishlistStorageKey = `grafikaos_wishlist_t_${tenantId}`;
   const [wishlistIds, setWishlistIds] = useState<number[]>(() => {
     try {
-      const raw = window.localStorage.getItem('grafikaos_wishlist');
+      const raw = window.localStorage.getItem(`grafikaos_wishlist_t_${tenantId}`);
       const parsed = raw ? JSON.parse(raw) : [];
       return Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'number') : [];
     } catch {
       return [];
     }
   });
+
+  useEffect(() => {
+    setCart([]);
+    setActiveProduct(null);
+    setQuickViewProduct(null);
+    setCreatedOrder(null);
+    try {
+      const raw = window.localStorage.getItem(wishlistStorageKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setWishlistIds(Array.isArray(parsed) ? parsed.filter((id) => typeof id === 'number') : []);
+    } catch {
+      setWishlistIds([]);
+    }
+  }, [tenantId, wishlistStorageKey]);
 
   // Product detail selections
   const [pdpQty, setPdpQty] = useState(1);
@@ -214,7 +229,7 @@ export const Storefront: React.FC<StorefrontProps> = ({
         ? prev.filter((id) => id !== productId)
         : [...prev, productId];
       try {
-        window.localStorage.setItem('grafikaos_wishlist', JSON.stringify(next));
+        window.localStorage.setItem(wishlistStorageKey, JSON.stringify(next));
       } catch {
         // Ignore storage quota errors
       }

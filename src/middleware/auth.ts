@@ -351,19 +351,35 @@ export async function resolveTenantId(req: AuthRequest): Promise<number> {
   const queryTenant = req.query['tenantId'] ?? req.query['tenant'];
   const querySlug = req.query['empresa'] ?? req.query['slug'];
 
+  let refererTenant: string | undefined;
+  let refererSlug: string | undefined;
+  if (!headerTenant && !queryTenant && !headerSlug && !querySlug && typeof req.headers.referer === 'string') {
+    try {
+      const refUrl = new URL(req.headers.referer);
+      refererTenant = refUrl.searchParams.get('tenant') || refUrl.searchParams.get('tenantId') || undefined;
+      refererSlug = refUrl.searchParams.get('empresa') || refUrl.searchParams.get('slug') || undefined;
+      if (!refererTenant) {
+        const m = refUrl.pathname.match(/^\/(?:t|tenant|empresa)\/(\d+)\/?$/i);
+        if (m?.[1]) refererTenant = m[1];
+      }
+    } catch {
+      // Ignore malformed referer
+    }
+  }
+
   const requestedIdRaw =
     typeof headerTenant === 'string'
       ? headerTenant.trim()
       : typeof queryTenant === 'string'
         ? queryTenant.trim()
-        : undefined;
+        : refererTenant?.trim();
 
   const requestedSlugRaw =
     typeof headerSlug === 'string'
       ? headerSlug.trim().toLowerCase()
       : typeof querySlug === 'string'
         ? querySlug.trim().toLowerCase()
-        : undefined;
+        : refererSlug?.trim().toLowerCase();
 
   if (requestedIdRaw) {
     const parsed = Number.parseInt(requestedIdRaw, 10);

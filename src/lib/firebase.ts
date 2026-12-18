@@ -63,10 +63,29 @@ export async function registerCustomerAccount(
   return { token: data.token, user: data.user };
 }
 
+function readCurrentTenantHeaderId(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const fromQuery = params.get('tenant') || params.get('tenantId');
+    if (fromQuery && /^\d+$/.test(fromQuery) && Number(fromQuery) > 0) return fromQuery;
+    const fromStorage =
+      window.sessionStorage.getItem('grafikaos_locked_tenant_id') ||
+      window.localStorage.getItem('grafikaos_locked_tenant_id');
+    if (fromStorage && /^\d+$/.test(fromStorage) && Number(fromStorage) > 0) return fromStorage;
+  } catch {
+    // Ignore storage/URL access errors
+  }
+  return null;
+}
+
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   const headers = new Headers(init.headers);
   if (inMemoryToken) {
     headers.set('Authorization', `Bearer ${inMemoryToken}`);
+  }
+  if (!headers.has('x-tenant-id') && !headers.has('x-tenant-slug')) {
+    const tid = readCurrentTenantHeaderId();
+    if (tid) headers.set('x-tenant-id', tid);
   }
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');

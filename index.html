@@ -22,6 +22,69 @@
     <meta name="apple-mobile-web-app-title" content="GrafikaOS" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <script>
+      (function () {
+        try {
+          var KEY = 'grafikaos_locked_tenant_id';
+          var url = new URL(window.location.href);
+          var params = url.searchParams;
+          var rawId = params.get('tenant') || params.get('tenantId');
+          var rawSlug = params.get('empresa') || params.get('slug');
+
+          if (!rawId) {
+            var pathMatch = window.location.pathname.match(/^\/(?:t|tenant|empresa)\/(\d+)\/?$/i);
+            if (pathMatch && pathMatch[1]) rawId = pathMatch[1];
+          }
+
+          var tenantId = rawId ? parseInt(rawId, 10) : NaN;
+          if (!Number.isInteger(tenantId) || tenantId <= 0) {
+            tenantId = NaN;
+            if (!rawSlug) {
+              var stored = window.sessionStorage.getItem(KEY) || window.localStorage.getItem(KEY);
+              var parsedStored = stored ? parseInt(stored, 10) : NaN;
+              if (Number.isInteger(parsedStored) && parsedStored > 0) {
+                tenantId = parsedStored;
+                params.set('tenant', String(tenantId));
+                params.delete('tenantId');
+                window.history.replaceState({}, '', url.toString());
+              }
+            }
+          } else {
+            window.sessionStorage.setItem(KEY, String(tenantId));
+            window.localStorage.setItem(KEY, String(tenantId));
+            if (params.get('tenant') !== String(tenantId) || params.has('tenantId')) {
+              params.set('tenant', String(tenantId));
+              params.delete('tenantId');
+              window.history.replaceState({}, '', url.toString());
+            }
+          }
+
+          var manifestQuery = Number.isInteger(tenantId)
+            ? '?tenant=' + encodeURIComponent(String(tenantId))
+            : rawSlug
+              ? '?slug=' + encodeURIComponent(rawSlug.trim().toLowerCase())
+              : '';
+
+          var manifestLink = document.createElement('link');
+          manifestLink.id = 'pwa-dynamic-manifest';
+          manifestLink.rel = 'manifest';
+          manifestLink.href = '/api/manifest.webmanifest' + manifestQuery;
+          document.head.appendChild(manifestLink);
+
+          if (manifestQuery) {
+            var iconHref = '/api/company/icon' + manifestQuery;
+            var touchIcon = document.querySelector('link[rel="apple-touch-icon"]');
+            if (touchIcon) touchIcon.setAttribute('href', iconHref);
+          }
+        } catch (e) {
+          var fallbackManifest = document.createElement('link');
+          fallbackManifest.id = 'pwa-dynamic-manifest';
+          fallbackManifest.rel = 'manifest';
+          fallbackManifest.href = '/api/manifest.webmanifest';
+          document.head.appendChild(fallbackManifest);
+        }
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

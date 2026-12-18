@@ -307,14 +307,22 @@ erpRouter.get('/manifest.webmanifest', optionalAuth, async (req: AuthRequest, re
     const versionTag = company.updatedAt
       ? Math.floor(new Date(company.updatedAt).getTime() / 1000)
       : company.id;
-    const iconEndpoint = `/api/company/icon?tenantId=${company.id}&v=${versionTag}`;
-    const hasCustomIcon = Boolean((company.appIconUrl || company.logoUrl || '').trim());
-    const brandName = company.tradeName || company.legalName || `Empresa #${company.id}`;
-    const shortName = brandName.length > 14 ? brandName.slice(0, 14).trim() : brandName;
+    const iconSource = (company.appIconUrl || company.logoUrl || '').trim();
+    const hasCustomIcon = Boolean(iconSource);
+    const hasDedicatedAppIcon = Boolean((company.appIconUrl || '').trim());
+    const iconMimeMatch = iconSource.match(/^data:(image\/(?:png|jpeg|jpg|webp|gif));base64,/i);
+    const iconMime = iconMimeMatch
+      ? iconMimeMatch[1].toLowerCase() === 'image/jpg'
+        ? 'image/jpeg'
+        : iconMimeMatch[1].toLowerCase()
+      : 'image/png';
+    const iconEndpoint = `/api/company/icon?tenant=${company.id}&v=${versionTag}`;
+    const brandName = (company.tradeName || company.legalName || `Empresa #${company.id}`).trim();
+    const shortName = brandName.length > 12 ? brandName.slice(0, 12).trim() : brandName;
     const startUrl = `/?tenant=${company.id}`;
 
     res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
-    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.json({
       id: startUrl,
       name: brandName,
@@ -327,9 +335,14 @@ erpRouter.get('/manifest.webmanifest', optionalAuth, async (req: AuthRequest, re
       scope: '/',
       icons: hasCustomIcon
         ? [
-            { src: iconEndpoint, sizes: '192x192', type: 'image/png', purpose: 'any' },
-            { src: iconEndpoint, sizes: '512x512', type: 'image/png', purpose: 'any' },
-            { src: iconEndpoint, sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+            { src: iconEndpoint, sizes: '192x192', type: iconMime, purpose: 'any' },
+            { src: iconEndpoint, sizes: '512x512', type: iconMime, purpose: 'any' },
+            {
+              src: hasDedicatedAppIcon ? iconEndpoint : '/pwa-maskable-512x512.png',
+              sizes: '512x512',
+              type: hasDedicatedAppIcon ? iconMime : 'image/png',
+              purpose: 'maskable',
+            },
           ]
         : defaultManifest.icons,
     });

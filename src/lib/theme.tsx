@@ -32,7 +32,7 @@ export interface ThemePreferences {
   userCustomizedAccent: boolean;
 }
 
-const STORAGE_KEY = 'grafikaos_theme_prefs_v1';
+const STORAGE_KEY_PREFIX = 'grafikaos_theme_prefs_v1';
 
 const DEFAULT_PREFS: ThemePreferences = {
   mode: 'light',
@@ -41,6 +41,26 @@ const DEFAULT_PREFS: ThemePreferences = {
   sidebarStyle: 'dark-glass',
   userCustomizedAccent: false,
 };
+
+function getInitialThemeTenantId(): number {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const raw =
+      params.get('tenant') ||
+      params.get('tenantId') ||
+      window.sessionStorage.getItem('grafikaos_locked_tenant_id') ||
+      window.localStorage.getItem('grafikaos_locked_tenant_id');
+    const parsed = raw ? Number.parseInt(raw, 10) : NaN;
+    if (Number.isInteger(parsed) && parsed > 0) return parsed;
+  } catch {
+    // Ignore storage/URL issues
+  }
+  return 1;
+}
+
+function getStorageKeyForTenant(tenantId: number): string {
+  return `${STORAGE_KEY_PREFIX}_t_${tenantId}`;
+}
 
 function normalizeHex(input: string): string {
   const clean = (input || '').trim();
@@ -72,14 +92,25 @@ function darkenHex(hex: string, factor = 0.85): string {
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`.toUpperCase();
 }
 
-function readStoredPrefs(): ThemePreferences {
+function readStoredPrefs(tenantId: number, fallbackAccent?: string | null): ThemePreferences {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) return DEFAULT_PREFS;
+    const raw =
+      window.localStorage.getItem(getStorageKeyForTenant(tenantId)) ||
+      (tenantId === 1 ? window.localStorage.getItem(STORAGE_KEY_PREFIX) : null);
+    if (!raw) {
+      return {
+        ...DEFAULT_PREFS,
+        accent: fallbackAccent ? normalizeHex(fallbackAccent) : DEFAULT_PREFS.accent,
+      };
+    }
     const parsed = JSON.parse(raw);
     return {
       mode: parsed.mode === 'dark' ? 'dark' : 'light',
-      accent: normalizeHex(parsed.accent || DEFAULT_PREFS.accent),
+      accent: parsed.userCustomizedAccent
+        ? normalizeHex(parsed.accent || DEFAULT_PREFS.accent)
+        : fallbackAccent
+          ? normalizeHex(fallbackAccent)
+          : normalizeHex(parsed.accent || DEFAULT_PREFS.accent),
       glassLevel:
         parsed.glassLevel === 'subtle' || parsed.glassLevel === 'crystal'
           ? parsed.glassLevel
@@ -91,7 +122,10 @@ function readStoredPrefs(): ThemePreferences {
       userCustomizedAccent: Boolean(parsed.userCustomizedAccent),
     };
   } catch {
-    return DEFAULT_PREFS;
+    return {
+      ...DEFAULT_PREFS,
+      accent: fallbackAccent ? normalizeHex(fallbackAccent) : DEFAULT_PREFS.accent,
+    };
   }
 }
 
@@ -106,13 +140,17 @@ interface ThemeContextValue {
   setGlassLevel: (level: GlassLevel) => void;
   setSidebarStyle: (style: SidebarStyle) => void;
   syncCompanyDefaultAccent: (hex?: string | null) => void;
+  syncTenantTheme: (tenantId: number, defaultAccent?: string | null) => void;
   resetDefaults: () => void;
 }
 
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [prefs, setPrefs] = useState<ThemePreferences>(() => readStoredPrefs());
+  const [themeTenantId, setThemeTenantId] = useState<number>(() => getInitialThemeTenantId());
+  const [prefs, setPrefs] = useState<ThemePreferences>(() =>
+    readStoredPrefs(getInitialThemeTenantId()),
+  );
   const [customizerOpen, setCustomizerOpen] = useState(false);
 
   // Apply CSS variables and root attributes immediately on every theme change
@@ -190,11 +228,11 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     root.style.setProperty('--glass-sidebar-light-alpha', gTokens.sidebarLightAlpha);
 
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+      window.localStorage.setItem(getStorageKeyForTenant(themeTenantId), JSON.stringify(prefs));
     } catch {
       // Ignore storage quota errors
     }
-  }, [prefs]);
+  }, [prefs, themeTenantId]);
 
   const setMode = useCallback((mode: ThemeMode) => {
     setPrefs((prev) => ({ ...prev, mode }));
@@ -228,6 +266,12 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     });
   }, []);
 
+  const syncTenantTheme = useCallback((tenantId: number, defaultAccent?: string | null) => {
+    if (!Number.isInteger(tenantId) || tenantId <= 0) return;
+    setThemeTenantId(tenantId);
+    setPrefs(readStoredPrefs(tenantId, defaultAccent));
+  }, []);
+
   const resetDefaults = useCallback(() => {
     setPrefs({ ...DEFAULT_PREFS });
   }, []);
@@ -245,6 +289,7 @@ export const ThemeProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setGlassLevel,
         setSidebarStyle,
         syncCompanyDefaultAccent,
+        syncTenantTheme,
         resetDefaults,
       }}
     >
