@@ -110,7 +110,7 @@ export const customers = pgTable('customers', {
   createdAt: timestamp('created_at').defaultNow(),
 });
 
-// 5. Fornecedores
+// 5. Fornecedores (Cadastro Comercial, Fiscal e Bancário Completo)
 export const suppliers = pgTable('suppliers', {
   id: serial('id').primaryKey(),
   tenantId: integer('tenant_id')
@@ -120,14 +120,28 @@ export const suppliers = pgTable('suppliers', {
   legalName: text('legal_name').notNull(),
   tradeName: text('trade_name').notNull(),
   cnpj: text('cnpj').notNull().default(''),
+  stateRegistration: text('state_registration').notNull().default(''),
+  category: text('category').notNull().default('Matéria-Prima'),
   address: text('address').notNull().default(''),
+  cep: text('cep').notNull().default(''),
+  city: text('city').notNull().default(''),
+  state: text('state').notNull().default(''),
   phone: text('phone').notNull().default(''),
   whatsapp: text('whatsapp').notNull().default(''),
   email: text('email').notNull().default(''),
+  website: text('website').notNull().default(''),
   commercialContact: text('commercial_contact').notNull().default(''),
+  financialContact: text('financial_contact').notNull().default(''),
   suppliedProductsText: text('supplied_products_text').notNull().default(''),
+  defaultPaymentMethod: text('default_payment_method').notNull().default('Boleto Bancário'),
   paymentTerms: text('payment_terms').notNull().default('30 dias'),
+  freightPolicy: text('freight_policy').notNull().default('FOB'), // CIF | FOB | RETIRA
+  minOrderValue: doublePrecision('min_order_value').notNull().default(0),
   leadTimeDays: integer('lead_time_days').notNull().default(5),
+  pixKey: text('pix_key').notNull().default(''),
+  bankInfo: text('bank_info').notNull().default(''),
+  rating: integer('rating').notNull().default(5),
+  status: text('status').notNull().default('active'), // active | inactive | homologation
   priceHistoryJson: text('price_history_json').notNull().default('[]'),
   notes: text('notes').notNull().default(''),
   isDemo: boolean('is_demo').notNull().default(false),
@@ -345,7 +359,7 @@ export const orderItems = pgTable('order_items', {
   digitalFileUrl: text('digital_file_url').notNull().default(''),
 });
 
-// 15. Pedidos de Compra
+// 15. Pedidos de Compra (Gestão Comercial, Logística, Entrega e Integração Financeira)
 export const purchaseOrders = pgTable('purchase_orders', {
   id: serial('id').primaryKey(),
   tenantId: integer('tenant_id')
@@ -354,15 +368,32 @@ export const purchaseOrders = pgTable('purchase_orders', {
   poNumber: text('po_number').notNull(),
   supplierId: integer('supplier_id').references(() => suppliers.id),
   supplierName: text('supplier_name').notNull().default(''),
-  status: text('status').notNull().default('requisition'), // requisition | quoting | approved | ordered | received | cancelled
+  status: text('status').notNull().default('ordered'), // requisition | quoting | approved | ordered | in_transit | received | cancelled
   itemsJson: text('items_json').notNull().default('[]'),
   supplierQuotesJson: text('supplier_quotes_json').notNull().default('[]'),
   subtotal: doublePrecision('subtotal').notNull().default(0),
+  discount: doublePrecision('discount').notNull().default(0),
+  taxAmount: doublePrecision('tax_amount').notNull().default(0),
   freight: doublePrecision('freight').notNull().default(0),
+  freightType: text('freight_type').notNull().default('FOB'), // CIF | FOB | RETIRA
+  carrier: text('carrier').notNull().default(''),
   total: doublePrecision('total').notNull().default(0),
+  paymentMethod: text('payment_method').notNull().default('Boleto Bancário'),
   paymentTerms: text('payment_terms').notNull().default('30 dias'),
+  installments: integer('installments').notNull().default(1),
+  firstDueDate: text('first_due_date').notNull().default(''),
+  buyerName: text('buyer_name').notNull().default(''),
+  costCenter: text('cost_center').notNull().default('Produção Gráfica'),
+  deliveryAddress: text('delivery_address').notNull().default(''),
   expectedDate: text('expected_date').notNull().default(''),
+  invoiceNumber: text('invoice_number').notNull().default(''),
+  deliveredConfirmed: boolean('delivered_confirmed').notNull().default(false),
+  deliveredBy: text('delivered_by').notNull().default(''),
+  deliveryNotes: text('delivery_notes').notNull().default(''),
   receivedAt: timestamp('received_at'),
+  financialGenerated: boolean('financial_generated').notNull().default(false),
+  financialGeneratedAt: timestamp('financial_generated_at'),
+  bankAccountId: integer('bank_account_id'),
   notes: text('notes').notNull().default(''),
   isDemo: boolean('is_demo').notNull().default(false),
   createdAt: timestamp('created_at').defaultNow(),
@@ -392,7 +423,56 @@ export const productionOrders = pgTable('production_orders', {
   updatedAt: timestamp('updated_at').defaultNow(),
 });
 
-// 17. Financeiro (Contas a Receber, Contas a Pagar e Fluxo de Caixa)
+// 17A. Contas Bancárias e Caixas (Tesouraria)
+export const bankAccounts = pgTable('bank_accounts', {
+  id: serial('id').primaryKey(),
+  tenantId: integer('tenant_id')
+    .references(() => companies.id)
+    .notNull(),
+  name: text('name').notNull(),
+  bankName: text('bank_name').notNull().default(''),
+  accountType: text('account_type').notNull().default('corrente'), // corrente | poupanca | caixa | investimento | cartao
+  agency: text('agency').notNull().default(''),
+  accountNumber: text('account_number').notNull().default(''),
+  pixKey: text('pix_key').notNull().default(''),
+  initialBalance: doublePrecision('initial_balance').notNull().default(0),
+  isDefault: boolean('is_default').notNull().default(false),
+  active: boolean('active').notNull().default(true),
+  notes: text('notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// 17B. Sócios (Pró-Labore / Distribuição de Lucros) e Funcionários / Prestadores (Folha de Pagamento)
+export const financialPeople = pgTable('financial_people', {
+  id: serial('id').primaryKey(),
+  tenantId: integer('tenant_id')
+    .references(() => companies.id)
+    .notNull(),
+  personType: text('person_type').notNull().default('funcionario'), // socio | funcionario | prestador
+  name: text('name').notNull(),
+  document: text('document').notNull().default(''), // CPF ou CNPJ
+  roleTitle: text('role_title').notNull().default(''),
+  department: text('department').notNull().default('Operacional'),
+  contractType: text('contract_type').notNull().default('CLT'), // PRO_LABORE | CLT | PJ | ESTAGIO | FREELANCER
+  email: text('email').notNull().default(''),
+  phone: text('phone').notNull().default(''),
+  pixKey: text('pix_key').notNull().default(''),
+  bankInfo: text('bank_info').notNull().default(''),
+  baseAmount: doublePrecision('base_amount').notNull().default(0), // Salário bruto ou Pró-Labore bruto
+  benefitsAmount: doublePrecision('benefits_amount').notNull().default(0), // VT, VR, saúde, auxílios
+  inssPercent: doublePrecision('inss_percent').notNull().default(0), // % retenção INSS
+  irrfAmount: doublePrecision('irrf_amount').notNull().default(0), // Retenção IRRF mensal (R$)
+  otherDeductions: doublePrecision('other_deductions').notNull().default(0), // Adiantamentos / descontos
+  employerChargesPercent: doublePrecision('employer_charges_percent').notNull().default(0), // FGTS/Encargos patronais %
+  equityPercent: doublePrecision('equity_percent').notNull().default(0), // Participação societária (%) para sócios
+  paymentDay: integer('payment_day').notNull().default(5),
+  admissionDate: text('admission_date').notNull().default(''),
+  active: boolean('active').notNull().default(true),
+  notes: text('notes').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow(),
+});
+
+// 17. Financeiro (Contas a Receber, Contas a Pagar, Tesouraria e Fluxo de Caixa)
 export const financialTransactions = pgTable('financial_transactions', {
   id: serial('id').primaryKey(),
   tenantId: integer('tenant_id')
@@ -401,19 +481,27 @@ export const financialTransactions = pgTable('financial_transactions', {
   type: text('type').notNull(), // receivable | payable
   category: text('category').notNull().default('Vendas'),
   costCenter: text('cost_center').notNull().default('Comercial'),
-  expenseNature: text('expense_nature').notNull().default('variavel'), // fixa | variavel | administrativa | operacional
+  expenseNature: text('expense_nature').notNull().default('variavel'), // fixa | variavel | administrativa | operacional | pessoal | pro_labore | imposto | investimento | transferencia | distribuicao_lucros
   description: text('description').notNull(),
   amount: doublePrecision('amount').notNull().default(0),
   paidAmount: doublePrecision('paid_amount').notNull().default(0),
+  interestAmount: doublePrecision('interest_amount').notNull().default(0),
+  discountAmount: doublePrecision('discount_amount').notNull().default(0),
   dueDate: text('due_date').notNull(),
+  competenceMonth: text('competence_month').notNull().default(''), // YYYY-MM
   paidAt: text('paid_at'),
   status: text('status').notNull().default('pending'), // pending | paid | overdue | cancelled
   paymentMethod: text('payment_method').notNull().default('PIX'),
   installmentNumber: integer('installment_number').notNull().default(1),
   totalInstallments: integer('total_installments').notNull().default(1),
   reconciled: boolean('reconciled').notNull().default(false),
-  referenceType: text('reference_type').notNull().default('manual'), // order | purchase | manual
+  documentNumber: text('document_number').notNull().default(''),
+  recurrenceGroup: text('recurrence_group').notNull().default(''),
+  notes: text('notes').notNull().default(''),
+  referenceType: text('reference_type').notNull().default('manual'), // order | purchase | manual | payroll | pro_labore | profit_distribution | transfer
   referenceId: integer('reference_id'),
+  bankAccountId: integer('bank_account_id').references(() => bankAccounts.id, { onDelete: 'set null' }),
+  personId: integer('person_id').references(() => financialPeople.id, { onDelete: 'set null' }),
   customerId: integer('customer_id').references(() => customers.id),
   supplierId: integer('supplier_id').references(() => suppliers.id),
   isDemo: boolean('is_demo').notNull().default(false),

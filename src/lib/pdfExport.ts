@@ -1,6 +1,16 @@
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import type { Company, Order, ProductionOrder, PurchaseOrder, Quote } from '../types.ts';
+import type {
+  Company,
+  DreReport,
+  FinancialPerson,
+  Order,
+  ProductionOrder,
+  PurchaseOrder,
+  PurchaseOrderItem,
+  Quote,
+  Supplier,
+} from '../types.ts';
 import { formatCurrency, formatDate, parseJsonSafe, PRODUCT_TYPE_LABELS } from './format.ts';
 import { generatePixCharge, generatePixQrDataUrl, PIX_KEY_TYPE_LABELS } from './pix.ts';
 import { buildTenantUrl } from './api.ts';
@@ -895,39 +905,249 @@ export async function generateSalesReceiptPdf(company: Company | null, order: Or
   doc.save(`Nota-Venda-NaoFiscal-${order.orderNumber}.pdf`);
 }
 
-export async function generatePurchaseOrderPdf(company: Company | null, po: PurchaseOrder) {
+const PO_STATUS_PT: Record<string, string> = {
+  requisition: 'Requisição Interna',
+  quoting: 'Em Cotação',
+  approved: 'Aprovado',
+  ordered: 'Pedido Enviado',
+  in_transit: 'Em Trânsito',
+  received: 'Entregue / Recebido',
+  cancelled: 'Cancelado',
+};
+
+export async function generatePurchaseOrderPdf(
+  company: Company | null,
+  po: PurchaseOrder,
+  supplier?: Supplier | null,
+) {
   const doc = new jsPDF();
+  const brandRgb = hexToRgb(company?.primaryColor || '#1D4ED8');
   const logoPng = await resolveCompanyLogoPng(company);
+  const statusLabel = PO_STATUS_PT[po.status] || po.status;
+  const currency = company?.currency;
+
   drawCompanyHeader(
     doc,
     company,
     `PEDIDO DE COMPRA ${po.poNumber}`,
-    `Previsão: ${formatDate(po.expectedDate)}`,
+    `Emissão: ${formatDate(po.createdAt)} · Status: ${statusLabel}`,
     logoPng,
   );
 
-  doc.setFontSize(9.5);
-  doc.text(`Fornecedor: ${po.supplierName}`, 14, 43);
-  doc.text(`Condições de Pagamento: ${po.paymentTerms}`, 14, 48.5);
+  // Two side-by-side info boxes: Supplier (left) & Commercial / Logistics (right)
+  const boxY = 39;
+  const boxH = 38;
+  doc.setDrawColor(226, 232, 240);
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(14, boxY, 89, boxH, 2.5, 2.5, 'FD');
+  doc.roundedRect(107, boxY, 89, boxH, 2.5, 2.5, 'FD');
 
-  const items = parseJsonSafe<any[]>(po.itemsJson, []);
-  autoTable(doc, {
-    startY: 56,
-    head: [['Insumo / Descrição', 'Qtd', 'Custo Unitário', 'Total']],
-    body: items.map((i) => [
-      String(i.description || 'Insumo'),
-      String(i.quantity || 1),
-      formatCurrency(Number(i.unitCost || 0), company?.currency),
-      formatCurrency(Number(i.total || Number(i.quantity || 1) * Number(i.unitCost || 0)), company?.currency),
-    ]),
-    headStyles: { fillColor: [15, 20, 30], textColor: 255 },
-    styles: { fontSize: 9 },
+  // Left Box: Fornecedor
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(brandRgb[0], brandRgb[1], brandRgb[2]);
+  doc.text('DADOS DO FORNECEDOR', 17.5, boxY + 5.5);
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(15, 23, 42);
+  doc.text(String(supplier?.tradeName || po.supplierName || 'Fornecedor'), 17.5, boxY + 11, { maxWidth: 82 });
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.6);
+  doc.setTextColor(51, 65, 85);
+  const supLegal = supplier?.legalName && supplier.legalName !== supplier.tradeName ? supplier.legalName : '';
+  const supCnpj = supplier?.cnpj || po.supplierCnpj || 'Não informado';
+  const supContact = [supplier?.commercialContact, supplier?.whatsapp || po.supplierWhatsapp]
+    .filter(Boolean)
+    .join(' · ');
+  const supEmail = supplier?.email || po.supplierEmail || '';
+  const supPay = supplier?.pixKey ? `PIX: ${supplier.pixKey}` : supplier?.bankInfo || '';
+
+  let ly = boxY + 15.8;
+  if (supLegal) {
+    doc.text(`Razão: ${supLegal}`, 17.5, ly, { maxWidth: 82 });
+    ly += 4.3;
+  }
+  doc.text(`CNPJ: ${supCnpj}${supplier?.stateRegistration ? ` · IE: ${supplier.stateRegistration}` : ''}`, 17.5, ly, {
+    maxWidth: 82,
+  });
+  ly += 4.3;
+  if (supContact) {
+    doc.text(`Contato: ${supContact}`, 17.5, ly, { maxWidth: 82 });
+    ly += 4.3;
+  }
+  if (supEmail) {
+    doc.text(`E-mail: ${supEmail}`, 17.5, ly, { maxWidth: 82 });
+    ly += 4.3;
+  }
+  if (supPay && ly <= boxY + boxH - 2) {
+    doc.text(supPay, 17.5, ly, { maxWidth: 82 });
+  }
+
+  // Right Box: Condições Comerciais & Logística
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(7.5);
+  doc.setTextColor(brandRgb[0], brandRgb[1], brandRgb[2]);
+  doc.text('CONDIÇÕES COMERCIAIS & ENTREGA', 110.5, boxY + 5.5);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.6);
+  doc.setTextColor(51, 65, 85);
+  const installments = Math.max(1, Number(po.installments || 1));
+  const payMethod = po.paymentMethod || 'Boleto Bancário';
+  const freightType = po.freightType || 'CIF';
+  const rightLines: string[] = [
+    `Pagamento: ${payMethod} (${installments}x) · ${po.paymentTerms || '30 dias'}`,
+    po.firstDueDate ? `1º Vencimento: ${formatDate(po.firstDueDate)}` : `Previsão de Entrega: ${formatDate(po.expectedDate)}`,
+    `Previsão Entrega: ${formatDate(po.expectedDate)} · Frete: ${freightType}${po.carrier ? ` (${po.carrier})` : ''}`,
+    `Comprador: ${po.buyerName || 'Setor de Compras'}${po.costCenter ? ` · CC: ${po.costCenter}` : ''}`,
+    po.invoiceNumber
+      ? `NF-e: ${po.invoiceNumber} · ${po.deliveredConfirmed || po.status === 'received' ? `Entregue em ${formatDate(po.receivedAt)}` : 'Aguardando entrega'}`
+      : `Entrega: ${po.deliveredConfirmed || po.status === 'received' ? `Confirmada em ${formatDate(po.receivedAt)}` : 'Aguardando confirmação'}`,
+  ];
+
+  let ry = boxY + 11;
+  rightLines.forEach((line) => {
+    doc.text(line, 110.5, ry, { maxWidth: 82 });
+    ry += 5;
   });
 
-  const finalY = (doc as any).lastAutoTable?.finalY ?? 120;
+  // Delivery address strip (if set)
+  let tableStartY = boxY + boxH + 6;
+  const deliveryAddr =
+    po.deliveryAddress ||
+    [company?.address, company?.city, company?.state, company?.cep].filter(Boolean).join(', ');
+  if (deliveryAddr) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(7.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text('Local de Entrega:', 14, tableStartY);
+    doc.setFont('helvetica', 'normal');
+    doc.text(deliveryAddr, 40, tableStartY, { maxWidth: 156 });
+    tableStartY += 6;
+  }
+
+  // Itemized table
+  const items = parseJsonSafe<PurchaseOrderItem[]>(po.itemsJson, []);
+  autoTable(doc, {
+    startY: tableStartY,
+    head: [['#', 'Item / Descrição', 'Un.', 'Qtd', 'Vlr. Unit.', 'Desc.', 'Subtotal']],
+    body: items.map((item, idx) => {
+      const qty = Number(item.quantity || 1);
+      const unitCost = Number(item.unitCost || 0);
+      const itemDiscount = Number(item.discount || 0);
+      const lineTotal = Number(item.total ?? Math.max(0, qty * unitCost - itemDiscount));
+      const descLabel = item.sku ? `[${item.sku}] ${item.description}` : String(item.description || 'Insumo');
+      return [
+        String(idx + 1),
+        descLabel,
+        String(item.unit || 'UN'),
+        String(qty),
+        formatCurrency(unitCost, currency),
+        itemDiscount > 0 ? `- ${formatCurrency(itemDiscount, currency)}` : '—',
+        formatCurrency(lineTotal, currency),
+      ];
+    }),
+    headStyles: { fillColor: brandRgb, textColor: 255, fontSize: 8 },
+    styles: { fontSize: 8.2, cellPadding: 2.8 },
+    columnStyles: {
+      0: { halign: 'center', cellWidth: 10 },
+      2: { halign: 'center', cellWidth: 14 },
+      3: { halign: 'right', cellWidth: 16 },
+      4: { halign: 'right', cellWidth: 26 },
+      5: { halign: 'right', cellWidth: 22 },
+      6: { halign: 'right', cellWidth: 28, fontStyle: 'bold' },
+    },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+  });
+
+  let y = ((doc as any).lastAutoTable?.finalY ?? 120) + 7;
+  if (y > 232) {
+    doc.addPage();
+    y = 22;
+  }
+
+  // Notes (left) + Financial Summary box (right)
+  const summaryX = 124;
+  const summaryW = 72;
+  const summaryRows: Array<{ label: string; value: string; bold?: boolean }> = [
+    { label: 'Subtotal dos Itens', value: formatCurrency(Number(po.subtotal || 0), currency) },
+  ];
+  if (Number(po.discount || 0) > 0) {
+    summaryRows.push({ label: 'Desconto Comercial', value: `- ${formatCurrency(Number(po.discount), currency)}` });
+  }
+  summaryRows.push({
+    label: `Frete (${freightType})`,
+    value: formatCurrency(Number(po.freight || 0), currency),
+  });
+  if (Number(po.taxAmount || 0) > 0) {
+    summaryRows.push({ label: 'Impostos / Outros', value: formatCurrency(Number(po.taxAmount), currency) });
+  }
+
+  const summaryBoxH = 12 + summaryRows.length * 5.2 + 8;
+  doc.setDrawColor(226, 232, 240);
+  doc.setFillColor(248, 250, 252);
+  doc.roundedRect(summaryX, y, summaryW, summaryBoxH, 2.5, 2.5, 'FD');
+
+  let sy = y + 6.5;
+  doc.setFontSize(8);
+  summaryRows.forEach((row) => {
+    doc.setFont('helvetica', 'normal');
+    doc.setTextColor(71, 85, 105);
+    doc.text(row.label, summaryX + 4, sy);
+    doc.setTextColor(15, 23, 42);
+    doc.text(row.value, summaryX + summaryW - 4, sy, { align: 'right' });
+    sy += 5.2;
+  });
+
+  doc.setDrawColor(203, 213, 225);
+  doc.line(summaryX + 4, sy - 1.2, summaryX + summaryW - 4, sy - 1.2);
+  sy += 5.2;
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(11);
-  doc.text(`Total da Compra: ${formatCurrency(po.total, company?.currency)}`, 196, finalY + 12, { align: 'right' });
+  doc.setFontSize(10);
+  doc.setTextColor(brandRgb[0], brandRgb[1], brandRgb[2]);
+  doc.text('TOTAL DA COMPRA', summaryX + 4, sy);
+  doc.text(formatCurrency(Number(po.total || 0), currency), summaryX + summaryW - 4, sy, { align: 'right' });
+
+  // Left: Observations & Delivery confirmation info
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(15, 23, 42);
+  doc.text('OBSERVAÇÕES & CONFERÊNCIA', 14, y + 5.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7.6);
+  doc.setTextColor(71, 85, 105);
+  const obsParts: string[] = [];
+  if (po.notes) obsParts.push(po.notes);
+  if (po.deliveredConfirmed || po.status === 'received') {
+    obsParts.push(
+      `Entrega confirmada em ${formatDate(po.receivedAt)}${po.deliveredBy ? ` por ${po.deliveredBy}` : ''}${po.invoiceNumber ? ` · NF-e ${po.invoiceNumber}` : ''}.`,
+    );
+  }
+  if (po.deliveryNotes) obsParts.push(`Obs. recebimento: ${po.deliveryNotes}`);
+  if (po.financialGenerated) {
+    obsParts.push(`Lançado no módulo Financeiro (${installments} parcela${installments > 1 ? 's' : ''}).`);
+  }
+  if (obsParts.length === 0) {
+    obsParts.push(
+      'Favor mencionar o número deste Pedido de Compra na Nota Fiscal e confirmar o prazo de entrega junto ao setor de compras.',
+    );
+  }
+  doc.text(obsParts.join('\n'), 14, y + 10.5, { maxWidth: 104 });
+
+  // Signature block
+  const sigY = Math.max(y + summaryBoxH + 16, 255);
+  if (sigY < 282) {
+    doc.setDrawColor(148, 163, 184);
+    doc.line(18, sigY, 92, sigY);
+    doc.line(118, sigY, 192, sigY);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.5);
+    doc.setTextColor(71, 85, 105);
+    doc.text(po.buyerName || 'Responsável de Compras', 55, sigY + 4.5, { align: 'center' });
+    doc.text(company?.tradeName || 'Autorização / Diretoria', 155, sigY + 4.5, { align: 'center' });
+  }
 
   doc.save(`${po.poNumber}.pdf`);
 }
@@ -1162,6 +1382,252 @@ export async function generateReportPdf(
   });
 
   doc.save(`relatorio-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.pdf`);
+}
+
+export async function generateDrePdf(company: Company | null, dre: DreReport) {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const logoPng = await resolveCompanyLogoPng(company);
+  const currency = company?.currency || 'BRL';
+  const regimeLabel = dre.regime === 'caixa' ? 'Regime de Caixa' : 'Regime de Competência';
+
+  drawCompanyHeader(
+    doc,
+    company,
+    'DRE GERENCIAL',
+    `${dre.periodLabel} · ${regimeLabel}`,
+    logoPng,
+  );
+
+  // Executive KPI Strip
+  const kpis = [
+    { label: 'Receita Bruta', value: formatCurrency(dre.grossRevenue, currency) },
+    { label: 'Margem Bruta', value: `${dre.grossMarginPercent.toFixed(1)}%` },
+    { label: 'EBITDA', value: `${formatCurrency(dre.ebitda, currency)} (${dre.ebitdaMarginPercent.toFixed(1)}%)` },
+    { label: 'Lucro Líquido', value: `${formatCurrency(dre.netProfit, currency)} (${dre.netMarginPercent.toFixed(1)}%)` },
+  ];
+
+  const boxW = 43.5;
+  kpis.forEach((k, idx) => {
+    const x = 14 + idx * (boxW + 2.6);
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(226, 232, 240);
+    doc.roundedRect(x, 40, boxW, 17, 2, 2, 'FD');
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(7.4);
+    doc.setTextColor(100, 116, 139);
+    doc.text(k.label, x + 3, 45.5);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.8);
+    doc.setTextColor(15, 23, 42);
+    doc.text(k.value, x + 3, 52.5);
+  });
+
+  autoTable(doc, {
+    startY: 62,
+    head: [['Cód.', 'Estrutura do Demonstrativo (DRE)', 'Valor', 'AV %']],
+    body: dre.lines.map((line) => [
+      line.code,
+      line.label,
+      formatCurrency(line.amount, currency),
+      `${line.verticalPercent.toFixed(1)}%`,
+    ]),
+    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 8.5 },
+    styles: { fontSize: 8.5, cellPadding: 2.6 },
+    columnStyles: {
+      0: { cellWidth: 14, halign: 'center' },
+      1: { cellWidth: 112 },
+      2: { cellWidth: 36, halign: 'right', fontStyle: 'bold' },
+      3: { cellWidth: 20, halign: 'right' },
+    },
+    didParseCell(data) {
+      if (data.section !== 'body') return;
+      const line = dre.lines[data.row.index];
+      if (!line) return;
+      if (line.kind === 'subtotal') {
+        data.cell.styles.fillColor = [241, 245, 249];
+        data.cell.styles.fontStyle = 'bold';
+      } else if (line.kind === 'result') {
+        data.cell.styles.fillColor = [226, 232, 240];
+        data.cell.styles.fontStyle = 'bold';
+        data.cell.styles.textColor = line.amount >= 0 ? [6, 95, 70] : [185, 28, 28];
+      }
+    },
+  });
+
+  const finalY = (doc as any).lastAutoTable?.finalY || 180;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(14, finalY + 8, 182, 24, 2, 2, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9);
+  doc.setTextColor(15, 23, 42);
+  doc.text('Análise de Ponto de Equilíbrio (Break-Even)', 18, finalY + 15);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `Custos Fixos no Período: ${formatCurrency(dre.fixedCostsTotal, currency)}   ·   Custos Variáveis: ${formatCurrency(dre.variableCostsTotal, currency)}`,
+    18,
+    finalY + 21,
+  );
+  doc.text(
+    `Margem de Contribuição: ${dre.contributionMarginPercent.toFixed(1)}%   ·   Faturamento de Equilíbrio: ${formatCurrency(dre.breakEvenRevenue, currency)}`,
+    18,
+    finalY + 26.8,
+  );
+
+  doc.save(`dre-gerencial-${dre.regime}-${new Date().toISOString().slice(0, 10)}.pdf`);
+}
+
+export async function generatePaySlipPdf(
+  company: Company | null,
+  person: FinancialPerson,
+  competenceMonth: string,
+) {
+  const doc = new jsPDF({ unit: 'mm', format: 'a4' });
+  const logoPng = await resolveCompanyLogoPng(company);
+  const currency = company?.currency || 'BRL';
+  const isSocio = person.personType === 'socio';
+  const compBr = /^\d{4}-\d{2}$/.test(competenceMonth)
+    ? `${competenceMonth.slice(5, 7)}/${competenceMonth.slice(0, 4)}`
+    : competenceMonth;
+
+  const base = Number(person.baseAmount || 0);
+  const benefits = Number(person.benefitsAmount || 0);
+  const inss = Math.round(((base * Number(person.inssPercent || 0)) / 100) * 100) / 100;
+  const irrf = Number(person.irrfAmount || 0);
+  const otherDed = Number(person.otherDeductions || 0);
+  const totalProventos = base + benefits;
+  const totalDescontos = inss + irrf + otherDed;
+  const liquido = Math.max(0, totalProventos - totalDescontos);
+  const fgtsEstimate = person.contractType === 'CLT' ? Math.round(base * 0.08 * 100) / 100 : 0;
+
+  drawCompanyHeader(
+    doc,
+    company,
+    isSocio ? 'RECIBO DE PRÓ-LABORE' : 'DEMONSTRATIVO DE PAGAMENTO',
+    `Competência ${compBr} · ${person.contractType}`,
+    logoPng,
+  );
+
+  // Beneficiary block
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(14, 40, 182, 28, 2, 2, 'FD');
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.setTextColor(15, 23, 42);
+  doc.text(person.name, 18, 47);
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `${isSocio ? 'Sócio / Administrador' : 'Colaborador'}: ${person.roleTitle || '—'}   ·   Centro de Custo: ${person.department || '—'}`,
+    18,
+    53,
+  );
+  doc.text(
+    `CPF/CNPJ: ${person.document || 'Não informado'}   ·   Regime: ${person.contractType}${isSocio && person.equityPercent ? `   ·   Cotas: ${person.equityPercent}%` : ''}`,
+    18,
+    58.5,
+  );
+  doc.text(
+    `Chave PIX: ${person.pixKey || '—'}   ·   Dados Bancários: ${person.bankInfo || '—'}`,
+    18,
+    64,
+  );
+
+  const tableRows: Array<[string, string, string, string, string]> = [
+    [
+      '001',
+      isSocio ? 'Pró-Labore Mensal (Retirada de Sócio)' : 'Salário Base / Honorários Mensais',
+      '30d',
+      formatCurrency(base, currency),
+      '',
+    ],
+  ];
+
+  if (benefits > 0) {
+    tableRows.push(['002', 'Benefícios / Auxílios (VT, VR, Saúde)', '—', formatCurrency(benefits, currency), '']);
+  }
+  if (inss > 0) {
+    tableRows.push([
+      '101',
+      `INSS Retido (${Number(person.inssPercent || 0).toFixed(1)}%)`,
+      `${Number(person.inssPercent || 0).toFixed(1)}%`,
+      '',
+      formatCurrency(inss, currency),
+    ]);
+  }
+  if (irrf > 0) {
+    tableRows.push(['102', 'IRRF — Imposto de Renda Retido na Fonte', '—', '', formatCurrency(irrf, currency)]);
+  }
+  if (otherDed > 0) {
+    tableRows.push(['103', 'Outros Descontos / Adiantamentos', '—', '', formatCurrency(otherDed, currency)]);
+  }
+
+  autoTable(doc, {
+    startY: 74,
+    head: [['Cód.', 'Descrição do Evento', 'Ref.', 'Proventos', 'Descontos']],
+    body: tableRows,
+    headStyles: { fillColor: [15, 23, 42], textColor: 255, fontSize: 8.5 },
+    styles: { fontSize: 8.5, cellPadding: 2.8 },
+    columnStyles: {
+      0: { cellWidth: 16, halign: 'center' },
+      1: { cellWidth: 92 },
+      2: { cellWidth: 18, halign: 'center' },
+      3: { cellWidth: 28, halign: 'right' },
+      4: { cellWidth: 28, halign: 'right' },
+    },
+  });
+
+  const endY = (doc as any).lastAutoTable?.finalY || 130;
+
+  // Totals box
+  doc.setFillColor(241, 245, 249);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(14, endY + 6, 182, 24, 2, 2, 'FD');
+
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(71, 85, 105);
+  doc.text(`Total de Proventos: ${formatCurrency(totalProventos, currency)}`, 18, endY + 13);
+  doc.text(`Total de Descontos: ${formatCurrency(totalDescontos, currency)}`, 18, endY + 19.5);
+  if (fgtsEstimate > 0) {
+    doc.text(`FGTS Estimado do Mês (8%): ${formatCurrency(fgtsEstimate, currency)}`, 18, endY + 25.5);
+  }
+
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(12);
+  doc.setTextColor(6, 95, 70);
+  doc.text(`VALOR LÍQUIDO: ${formatCurrency(liquido, currency)}`, 192, endY + 19, { align: 'right' });
+
+  // Declaration & Signature
+  const sigY = endY + 42;
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8.2);
+  doc.setTextColor(71, 85, 105);
+  doc.text(
+    `Declaro ter recebido de ${company?.legalName || company?.tradeName || 'empresa empregadora'} a importância líquida discriminada acima, referente à competência ${compBr}.`,
+    14,
+    sigY,
+    { maxWidth: 182 },
+  );
+
+  doc.setDrawColor(148, 163, 184);
+  doc.line(14, sigY + 24, 96, sigY + 24);
+  doc.line(114, sigY + 24, 196, sigY + 24);
+
+  doc.setFontSize(7.8);
+  doc.text(`${company?.tradeName || 'Empregador / Empresa'}`, 55, sigY + 29, { align: 'center' });
+  doc.text(`${person.name} (${person.document || 'Assinatura'})`, 155, sigY + 29, { align: 'center' });
+
+  const safeName = person.name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+  doc.save(`${isSocio ? 'recibo-pro-labore' : 'holerite'}-${safeName}-${competenceMonth}.pdf`);
 }
 
 function escapeXmlCell(value: unknown): string {

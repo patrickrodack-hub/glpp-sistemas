@@ -4,10 +4,12 @@ import { db } from '../db/index.ts';
 import { isDatabaseConfigured } from '../db/resolveDbUrl.ts';
 import {
   auditLogs,
+  bankAccounts,
   budgetPlans,
   categories,
   companies,
   customers,
+  financialPeople,
   financialTransactions,
   inboxMessages,
   kitItems,
@@ -25,6 +27,15 @@ import {
   supportTickets,
   users,
 } from '../db/schema.ts';
+import {
+  addMonthsToIsoDate,
+  buildDueDateForCompetence,
+  computeCashFlowSeries,
+  computeCategoryBreakdown,
+  computeDreReport,
+  computePersonPayroll,
+  roundMoney,
+} from './financeEngine.ts';
 import { clearDemoRecords, ensureInitialSeed, seedDemoTenant } from '../db/seed.ts';
 import {
   ALL_ERP_MODULES,
@@ -1196,22 +1207,210 @@ erpRouter.get(
 );
 
 // ============================================================
-// 6. SUPPLIERS
+// ============================================================
+// 6. SUPPLIERS (CADASTRO COMERCIAL + HISTÓRICO DE ITENS COMPRADOS)
 // ============================================================
 erpRouter.get(
   '/suppliers',
   requireAuth,
-  requireRole(['admin', 'estoque', 'financeiro']),
+  requireRole(['admin', 'estoque', 'financeiro', 'comercial']),
   async (req: AuthRequest, res) => {
     try {
-      const rows = await db
-        .select()
-        .from(suppliers)
-        .where(eq(suppliers.tenantId, req.tenantId!))
-        .orderBy(desc(suppliers.id));
-      res.json({ suppliers: rows });
+      const tenantId = req.tenantId!;
+      const [rows, allPos] = await Promise.all([
+        db
+          .select()
+          .from(suppliers)
+          .where(eq(suppliers.tenantId, tenantId))
+          .orderBy(desc(suppliers.id)),
+        db
+          .select({
+            supplierId: purchaseOrders.supplierId,
+            total: purchaseOrders.total,
+            status: purchaseOrders.status,
+            createdAt: purchaseOrders.createdAt,
+          })
+          .from(purchaseOrders)
+          .where(eq(purchaseOrders.tenantId, tenantId)),
+      ]);
+
+      const statsMap = new Map<number, { count: number; total: number; lastDate: string | null }>();
+      for (const po of allPos) {
+        if (!po.supplierId || po.status === 'cancelled') continue;
+        const curr = statsMap.get(po.supplierId) || { count: 0, total: 0, lastDate: null };
+        curr.count += 1;
+        curr.total = roundMoney(curr.total + Number(po.total || 0));
+        const iso = po.createdAt ? new Date(po.createdAt).toISOString() : null;
+        if (iso && (!curr.lastDate || iso > curr.lastDate)) curr.lastDate = iso;
+        statsMap.set(po.supplierId, curr);
+      }
+
+      const enriched = rows.map((s) => {
+        const st = statsMap.get(s.id);
+        return {
+          ...s,
+          totalOrdersCount: st?.count || 0,
+          totalPurchasedAmount: st?.total || 0,
+          lastPurchaseDate: st?.lastDate || null,
+        };
+      });
+
+      res.json({ suppliers: enriched });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao listar fornecedores.');
+    }
+  },
+);
+
+erpRouter.get(
+  '/suppliers/:id/items-history',
+  requireAuth,
+  requireRole(['admin', 'estoque', 'financeiro', 'comercial']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const supplierId = Number(req.params['id']);
+
+      const [supplierPos, tenantRawMaterials, tenantProducts] = await Promise.all([
+        db
+          .select()
+          .from(purchaseOrders)
+          .where(
+            and(
+              eq(purchaseOrders.tenantId, tenantId),
+              eq(purchaseOrders.supplierId, supplierId),
+            ),
+          )
+          .orderBy(desc(purchaseOrders.createdAt)),
+        db
+          .select()
+          .from(rawMaterials)
+          .where(eq(rawMaterials.tenantId, tenantId)),
+        db
+          .select()
+          .from(products)
+          .where(eq(products.tenantId, tenantId)),
+      ]);
+
+      const rawMap = new Map(tenantRawMaterials.map((r) => [r.id, r]));
+      const prodMap = new Map(tenantProducts.map((p) => [p.id, p]));
+
+      const historyMap = new Map<
+        string,
+        {
+          key: string;
+          rawMaterialId: number | null;
+          productId: number | null;
+          sku: string;
+          description: string;
+          unit: string;
+          lastUnitCost: number;
+          sumCost: number;
+          lastQuantity: number;
+          timesPurchased: number;
+          lastPurchaseDate: string | null;
+          lastPoNumber: string | null;
+          currentStock: number | null;
+          source: 'history' | 'raw_material';
+        }
+      >();
+
+      // 1. Aggregate every item ever bought from this supplier (most recent first!)
+      for (const po of supplierPos) {
+        if (po.status === 'cancelled') continue;
+        const poItems = safeParseJson<any[]>(po.itemsJson, []);
+        const poDate = po.createdAt ? new Date(po.createdAt).toISOString() : null;
+
+        for (const it of poItems) {
+          const rmId = it.rawMaterialId ? Number(it.rawMaterialId) : null;
+          const prodId = it.productId ? Number(it.productId) : null;
+          const descText = String(it.description || '').trim();
+          if (!descText && !rmId && !prodId) continue;
+
+          const key = rmId
+            ? `rm:${rmId}`
+            : prodId
+              ? `prod:${prodId}`
+              : `txt:${descText.toLowerCase()}`;
+
+          const rm = rmId ? rawMap.get(rmId) : undefined;
+          const prod = prodId ? prodMap.get(prodId) : undefined;
+          const unitCost = roundMoney(Number(it.unitCost || 0));
+          const qty = Number(it.quantity || 1);
+
+          const existing = historyMap.get(key);
+          if (!existing) {
+            historyMap.set(key, {
+              key,
+              rawMaterialId: rmId,
+              productId: prodId,
+              sku: String(it.sku || rm?.code || prod?.sku || ''),
+              description: descText || rm?.description || prod?.name || 'Item',
+              unit: String(it.unit || rm?.unit || prod?.unit || 'un'),
+              lastUnitCost: unitCost,
+              sumCost: unitCost,
+              lastQuantity: qty,
+              timesPurchased: 1,
+              lastPurchaseDate: poDate,
+              lastPoNumber: po.poNumber,
+              currentStock: rm ? Number(rm.quantity) : prod ? Number(prod.stockQty) : null,
+              source: 'history',
+            });
+          } else {
+            existing.timesPurchased += 1;
+            existing.sumCost = roundMoney(existing.sumCost + unitCost);
+          }
+        }
+      }
+
+      // 2. Include raw materials directly linked to this supplier even if not purchased yet
+      for (const rm of tenantRawMaterials) {
+        if (rm.supplierId !== supplierId) continue;
+        const key = `rm:${rm.id}`;
+        if (!historyMap.has(key)) {
+          historyMap.set(key, {
+            key,
+            rawMaterialId: rm.id,
+            productId: null,
+            sku: rm.code,
+            description: rm.description,
+            unit: rm.unit,
+            lastUnitCost: roundMoney(Number(rm.acquisitionCost || rm.avgCost || 0)),
+            sumCost: roundMoney(Number(rm.acquisitionCost || rm.avgCost || 0)),
+            lastQuantity: Math.max(1, Math.round(Number(rm.minStock || 10))),
+            timesPurchased: 0,
+            lastPurchaseDate: null,
+            lastPoNumber: null,
+            currentStock: Number(rm.quantity),
+            source: 'raw_material',
+          });
+        }
+      }
+
+      const items = Array.from(historyMap.values()).map((row) => ({
+        key: row.key,
+        rawMaterialId: row.rawMaterialId,
+        productId: row.productId,
+        sku: row.sku,
+        description: row.description,
+        unit: row.unit,
+        lastUnitCost: row.lastUnitCost,
+        avgUnitCost:
+          row.timesPurchased > 0 ? roundMoney(row.sumCost / row.timesPurchased) : row.lastUnitCost,
+        lastQuantity: row.lastQuantity,
+        timesPurchased: row.timesPurchased,
+        lastPurchaseDate: row.lastPurchaseDate,
+        lastPoNumber: row.lastPoNumber,
+        currentStock: row.currentStock,
+        source: row.source,
+      }));
+
+      res.json({
+        items,
+        recentOrders: supplierPos.slice(0, 12),
+      });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao carregar histórico de itens do fornecedor.');
     }
   },
 );
@@ -1219,7 +1418,7 @@ erpRouter.get(
 erpRouter.post(
   '/suppliers',
   requireAuth,
-  requireRole(['admin', 'estoque']),
+  requireRole(['admin', 'estoque', 'financeiro']),
   async (req: AuthRequest, res) => {
     try {
       const b = req.body;
@@ -1234,16 +1433,30 @@ erpRouter.post(
           code: String(b.code || `FOR-${Date.now().toString().slice(-4)}`),
           legalName: String(b.legalName).trim(),
           tradeName: String(b.tradeName).trim(),
-          cnpj: String(b.cnpj ?? ''),
-          address: String(b.address ?? ''),
-          phone: String(b.phone ?? ''),
-          whatsapp: String(b.whatsapp ?? ''),
-          email: String(b.email ?? ''),
-          commercialContact: String(b.commercialContact ?? ''),
-          suppliedProductsText: String(b.suppliedProductsText ?? ''),
-          paymentTerms: String(b.paymentTerms ?? '30 dias'),
-          leadTimeDays: Number(b.leadTimeDays ?? 5),
-          notes: String(b.notes ?? ''),
+          cnpj: String(b.cnpj ?? '').trim(),
+          stateRegistration: String(b.stateRegistration ?? '').trim(),
+          category: String(b.category ?? 'Matéria-Prima').trim(),
+          address: String(b.address ?? '').trim(),
+          cep: String(b.cep ?? '').trim(),
+          city: String(b.city ?? '').trim(),
+          state: String(b.state ?? '').trim(),
+          phone: String(b.phone ?? '').trim(),
+          whatsapp: String(b.whatsapp ?? '').trim(),
+          email: String(b.email ?? '').trim(),
+          website: String(b.website ?? '').trim(),
+          commercialContact: String(b.commercialContact ?? '').trim(),
+          financialContact: String(b.financialContact ?? '').trim(),
+          suppliedProductsText: String(b.suppliedProductsText ?? '').trim(),
+          defaultPaymentMethod: String(b.defaultPaymentMethod ?? 'Boleto Bancário').trim(),
+          paymentTerms: String(b.paymentTerms ?? '30 dias').trim(),
+          freightPolicy: String(b.freightPolicy ?? 'FOB').trim(),
+          minOrderValue: roundMoney(Number(b.minOrderValue ?? 0)),
+          leadTimeDays: Math.max(0, Number(b.leadTimeDays ?? 5)),
+          pixKey: String(b.pixKey ?? '').trim(),
+          bankInfo: String(b.bankInfo ?? '').trim(),
+          rating: Math.max(1, Math.min(5, Number(b.rating ?? 5))),
+          status: String(b.status ?? 'active'),
+          notes: String(b.notes ?? '').trim(),
         })
         .returning();
       await logAudit(req, 'CREATE_SUPPLIER', 'suppliers', created.id, { tradeName: created.tradeName });
@@ -1257,7 +1470,7 @@ erpRouter.post(
 erpRouter.put(
   '/suppliers/:id',
   requireAuth,
-  requireRole(['admin', 'estoque']),
+  requireRole(['admin', 'estoque', 'financeiro']),
   async (req: AuthRequest, res) => {
     try {
       const id = Number(req.params['id']);
@@ -1267,22 +1480,66 @@ erpRouter.put(
         .set({
           legalName: String(b.legalName ?? '').trim(),
           tradeName: String(b.tradeName ?? '').trim(),
-          cnpj: String(b.cnpj ?? ''),
-          address: String(b.address ?? ''),
-          phone: String(b.phone ?? ''),
-          whatsapp: String(b.whatsapp ?? ''),
-          email: String(b.email ?? ''),
-          commercialContact: String(b.commercialContact ?? ''),
-          suppliedProductsText: String(b.suppliedProductsText ?? ''),
-          paymentTerms: String(b.paymentTerms ?? '30 dias'),
-          leadTimeDays: Number(b.leadTimeDays ?? 5),
-          notes: String(b.notes ?? ''),
+          cnpj: String(b.cnpj ?? '').trim(),
+          stateRegistration: String(b.stateRegistration ?? '').trim(),
+          category: String(b.category ?? 'Matéria-Prima').trim(),
+          address: String(b.address ?? '').trim(),
+          cep: String(b.cep ?? '').trim(),
+          city: String(b.city ?? '').trim(),
+          state: String(b.state ?? '').trim(),
+          phone: String(b.phone ?? '').trim(),
+          whatsapp: String(b.whatsapp ?? '').trim(),
+          email: String(b.email ?? '').trim(),
+          website: String(b.website ?? '').trim(),
+          commercialContact: String(b.commercialContact ?? '').trim(),
+          financialContact: String(b.financialContact ?? '').trim(),
+          suppliedProductsText: String(b.suppliedProductsText ?? '').trim(),
+          defaultPaymentMethod: String(b.defaultPaymentMethod ?? 'Boleto Bancário').trim(),
+          paymentTerms: String(b.paymentTerms ?? '30 dias').trim(),
+          freightPolicy: String(b.freightPolicy ?? 'FOB').trim(),
+          minOrderValue: roundMoney(Number(b.minOrderValue ?? 0)),
+          leadTimeDays: Math.max(0, Number(b.leadTimeDays ?? 5)),
+          pixKey: String(b.pixKey ?? '').trim(),
+          bankInfo: String(b.bankInfo ?? '').trim(),
+          rating: Math.max(1, Math.min(5, Number(b.rating ?? 5))),
+          status: String(b.status ?? 'active'),
+          notes: String(b.notes ?? '').trim(),
         })
         .where(and(eq(suppliers.id, id), eq(suppliers.tenantId, req.tenantId!)))
         .returning();
+      if (!updated) {
+        res.status(404).json({ error: 'Fornecedor não encontrado.' });
+        return;
+      }
+      await logAudit(req, 'UPDATE_SUPPLIER', 'suppliers', id, { tradeName: updated.tradeName });
       res.json({ supplier: updated });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao atualizar fornecedor.');
+    }
+  },
+);
+
+erpRouter.delete(
+  '/suppliers/:id',
+  requireAuth,
+  requireRole(['admin', 'estoque']),
+  async (req: AuthRequest, res) => {
+    try {
+      const id = Number(req.params['id']);
+      const [existing] = await db
+        .select()
+        .from(suppliers)
+        .where(and(eq(suppliers.id, id), eq(suppliers.tenantId, req.tenantId!)))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Fornecedor não encontrado.' });
+        return;
+      }
+      await db.delete(suppliers).where(eq(suppliers.id, id));
+      await logAudit(req, 'DELETE_SUPPLIER', 'suppliers', id, { tradeName: existing.tradeName });
+      res.json({ deleted: true });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao excluir fornecedor.');
     }
   },
 );
@@ -2832,20 +3089,159 @@ erpRouter.get('/portal/orders/:orderId/download/:itemId', requireAuth, async (re
 });
 
 // ============================================================
-// 13. PURCHASE ORDERS (PEDIDOS DE COMPRA + RECEBIMENTO INTEGRADO)
+// 13. PURCHASE ORDERS (PEDIDOS DE COMPRA, ENTREGA & FINANCEIRO)
 // ============================================================
+async function generatePayablesForPurchaseOrder(
+  tenantId: number,
+  po: typeof purchaseOrders.$inferSelect,
+  opts?: {
+    installments?: number;
+    firstDueDate?: string;
+    paymentMethod?: string;
+    bankAccountId?: number | null;
+    invoiceNumber?: string;
+  },
+) {
+  // Prevent duplicate financial generation for the same PO
+  const existing = await db
+    .select({ id: financialTransactions.id, status: financialTransactions.status })
+    .from(financialTransactions)
+    .where(
+      and(
+        eq(financialTransactions.tenantId, tenantId),
+        eq(financialTransactions.referenceType, 'purchase'),
+        eq(financialTransactions.referenceId, po.id),
+      ),
+    );
+  const activeExisting = existing.filter((t) => t.status !== 'cancelled');
+  if (activeExisting.length > 0) {
+    if (!po.financialGenerated) {
+      await db
+        .update(purchaseOrders)
+        .set({ financialGenerated: true, financialGeneratedAt: new Date() })
+        .where(eq(purchaseOrders.id, po.id));
+    }
+    return { alreadyExists: true, count: activeExisting.length };
+  }
+
+  const count = Math.max(1, Math.min(12, Math.floor(Number(opts?.installments || po.installments || 1))));
+  const baseDue =
+    opts?.firstDueDate ||
+    po.firstDueDate ||
+    new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+  const paymentMethod = String(opts?.paymentMethod || po.paymentMethod || 'Boleto Bancário');
+  const bankAccountId =
+    opts?.bankAccountId !== undefined
+      ? opts.bankAccountId
+      : po.bankAccountId ?? null;
+  const nf = String(opts?.invoiceNumber || po.invoiceNumber || '').trim();
+  const total = roundMoney(Number(po.total || 0));
+  const perPart = roundMoney(total / count);
+  const group = count > 1 ? `PO-${po.id}-${Date.now()}` : '';
+
+  for (let i = 0; i < count; i++) {
+    const dueDate = i === 0 ? baseDue : addMonthsToIsoDate(baseDue, i);
+    const amount = i === count - 1 ? roundMoney(total - perPart * (count - 1)) : perPart;
+    const desc =
+      count > 1
+        ? `Compra ${po.poNumber} — ${po.supplierName} (${i + 1}/${count})`
+        : `Compra ${po.poNumber} — ${po.supplierName}`;
+
+    await db.insert(financialTransactions).values({
+      tenantId,
+      type: 'payable',
+      category: 'Fornecedores & Compras',
+      costCenter: po.costCenter || 'Produção Gráfica',
+      expenseNature: 'variavel',
+      description: desc,
+      amount,
+      paidAmount: 0,
+      dueDate,
+      competenceMonth: dueDate.slice(0, 7),
+      status: 'pending',
+      paymentMethod,
+      installmentNumber: i + 1,
+      totalInstallments: count,
+      reconciled: false,
+      documentNumber: nf || po.poNumber,
+      recurrenceGroup: group,
+      notes: `Pedido de Compra ${po.poNumber}${nf ? ` · NF-e ${nf}` : ''} · Condição: ${po.paymentTerms}`,
+      referenceType: 'purchase',
+      referenceId: po.id,
+      supplierId: po.supplierId,
+      bankAccountId,
+    });
+  }
+
+  await db
+    .update(purchaseOrders)
+    .set({
+      financialGenerated: true,
+      financialGeneratedAt: new Date(),
+      bankAccountId,
+      installments: count,
+      firstDueDate: baseDue,
+      paymentMethod,
+    })
+    .where(eq(purchaseOrders.id, po.id));
+
+  return { alreadyExists: false, count };
+}
+
 erpRouter.get(
   '/purchases',
   requireAuth,
-  requireRole(['admin', 'estoque', 'financeiro']),
+  requireRole(['admin', 'estoque', 'financeiro', 'comercial']),
   async (req: AuthRequest, res) => {
     try {
-      const rows = await db
-        .select()
-        .from(purchaseOrders)
-        .where(eq(purchaseOrders.tenantId, req.tenantId!))
-        .orderBy(desc(purchaseOrders.createdAt));
-      res.json({ purchaseOrders: rows });
+      const tenantId = req.tenantId!;
+      const [rows, tenantSuppliers, linkedTxs] = await Promise.all([
+        db
+          .select()
+          .from(purchaseOrders)
+          .where(eq(purchaseOrders.tenantId, tenantId))
+          .orderBy(desc(purchaseOrders.createdAt)),
+        db.select().from(suppliers).where(eq(suppliers.tenantId, tenantId)),
+        db
+          .select({
+            referenceId: financialTransactions.referenceId,
+            status: financialTransactions.status,
+          })
+          .from(financialTransactions)
+          .where(
+            and(
+              eq(financialTransactions.tenantId, tenantId),
+              eq(financialTransactions.referenceType, 'purchase'),
+            ),
+          ),
+      ]);
+
+      const suppMap = new Map(tenantSuppliers.map((s) => [s.id, s]));
+      const txStats = new Map<number, { total: number; paid: number }>();
+      for (const t of linkedTxs) {
+        if (!t.referenceId || t.status === 'cancelled') continue;
+        const curr = txStats.get(t.referenceId) || { total: 0, paid: 0 };
+        curr.total += 1;
+        if (t.status === 'paid') curr.paid += 1;
+        txStats.set(t.referenceId, curr);
+      }
+
+      const enriched = rows.map((po) => {
+        const s = po.supplierId ? suppMap.get(po.supplierId) : undefined;
+        const fin = txStats.get(po.id) || { total: 0, paid: 0 };
+        return {
+          ...po,
+          financialGenerated: po.financialGenerated || fin.total > 0,
+          deliveredConfirmed: po.deliveredConfirmed || po.status === 'received',
+          supplierWhatsapp: s?.whatsapp || s?.phone || '',
+          supplierEmail: s?.email || '',
+          supplierCnpj: s?.cnpj || '',
+          linkedFinancialCount: fin.total,
+          linkedFinancialPaidCount: fin.paid,
+        };
+      });
+
+      res.json({ purchaseOrders: enriched });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao listar pedidos de compra.');
     }
@@ -2855,27 +3251,69 @@ erpRouter.get(
 erpRouter.post(
   '/purchases',
   requireAuth,
-  requireRole(['admin', 'estoque']),
+  requireRole(['admin', 'estoque', 'financeiro']),
   async (req: AuthRequest, res) => {
     try {
       const tenantId = req.tenantId!;
       const b = req.body;
-      const items = Array.isArray(b.items) ? b.items : [];
-      if (items.length === 0) {
+      const rawItems = Array.isArray(b.items) ? b.items : [];
+      if (rawItems.length === 0) {
         res.status(400).json({ error: 'Adicione ao menos um item ao pedido de compra.' });
         return;
       }
-      const subtotal = items.reduce((a: number, i: any) => a + Number(i.quantity) * Number(i.unitCost), 0);
-      const freight = Number(b.freight ?? 0);
-      const total = subtotal + freight;
 
-      let supplierName = String(b.supplierName ?? '');
-      if (b.supplierId && !supplierName) {
-        const [s] = await db.select().from(suppliers).where(eq(suppliers.id, Number(b.supplierId))).limit(1);
-        if (s) supplierName = s.tradeName;
+      const normalizedItems = rawItems.map((i: any) => {
+        const qty = Math.max(0.01, Number(i.quantity || 1));
+        const unitCost = Math.max(0, roundMoney(Number(i.unitCost || 0)));
+        const itemDiscount = Math.max(0, roundMoney(Number(i.discount || 0)));
+        const total = Math.max(0, roundMoney(qty * unitCost - itemDiscount));
+        return {
+          rawMaterialId: i.rawMaterialId ? Number(i.rawMaterialId) : null,
+          productId: i.productId ? Number(i.productId) : null,
+          sku: String(i.sku || '').trim(),
+          description: String(i.description || 'Item de compra').trim(),
+          unit: String(i.unit || 'un').trim(),
+          quantity: qty,
+          unitCost,
+          discount: itemDiscount,
+          total,
+        };
+      });
+
+      const subtotal = roundMoney(normalizedItems.reduce((a: number, i: any) => a + i.total, 0));
+      const discount = Math.max(0, roundMoney(Number(b.discount ?? 0)));
+      const taxAmount = Math.max(0, roundMoney(Number(b.taxAmount ?? 0)));
+      const freight = Math.max(0, roundMoney(Number(b.freight ?? 0)));
+      const total = Math.max(0, roundMoney(subtotal - discount + freight + taxAmount));
+
+      let supplierName = String(b.supplierName ?? '').trim();
+      let supplierRecord: typeof suppliers.$inferSelect | undefined;
+      if (b.supplierId) {
+        const [s] = await db
+          .select()
+          .from(suppliers)
+          .where(and(eq(suppliers.id, Number(b.supplierId)), eq(suppliers.tenantId, tenantId)))
+          .limit(1);
+        if (s) {
+          supplierRecord = s;
+          if (!supplierName) supplierName = s.tradeName;
+        }
       }
 
       const poNumber = `PC-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+      const installments = Math.max(1, Math.min(12, Number(b.installments ?? 1)));
+      const firstDueDate = String(
+        b.firstDueDate || new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10),
+      );
+      const expectedDate = String(
+        b.expectedDate ||
+          new Date(Date.now() + (supplierRecord?.leadTimeDays || 5) * 86400000).toISOString().slice(0, 10),
+      );
+      const paymentMethod = String(
+        b.paymentMethod || supplierRecord?.defaultPaymentMethod || 'Boleto Bancário',
+      );
+      const paymentTerms = String(b.paymentTerms || supplierRecord?.paymentTerms || '30 dias');
+
       const [created] = await db
         .insert(purchaseOrders)
         .values({
@@ -2884,29 +3322,158 @@ erpRouter.post(
           supplierId: b.supplierId ? Number(b.supplierId) : null,
           supplierName,
           status: String(b.status ?? 'ordered'),
-          itemsJson: JSON.stringify(items),
+          itemsJson: JSON.stringify(normalizedItems),
           supplierQuotesJson: JSON.stringify(Array.isArray(b.supplierQuotes) ? b.supplierQuotes : []),
           subtotal,
+          discount,
+          taxAmount,
           freight,
+          freightType: String(b.freightType ?? supplierRecord?.freightPolicy ?? 'FOB'),
+          carrier: String(b.carrier ?? '').trim(),
           total,
-          paymentTerms: String(b.paymentTerms ?? '30 dias'),
-          expectedDate: String(b.expectedDate ?? new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10)),
-          notes: String(b.notes ?? ''),
+          paymentMethod,
+          paymentTerms,
+          installments,
+          firstDueDate,
+          buyerName: String(b.buyerName ?? req.dbUser?.name ?? '').trim(),
+          costCenter: String(b.costCenter ?? 'Produção Gráfica').trim(),
+          deliveryAddress: String(b.deliveryAddress ?? '').trim(),
+          expectedDate,
+          invoiceNumber: String(b.invoiceNumber ?? '').trim(),
+          deliveredConfirmed: false,
+          financialGenerated: false,
+          bankAccountId: b.bankAccountId ? Number(b.bankAccountId) : null,
+          notes: String(b.notes ?? '').trim(),
         })
         .returning();
 
-      await logAudit(req, 'CREATE_PURCHASE_ORDER', 'purchase_orders', created.id, { poNumber, total });
-      res.status(201).json({ purchaseOrder: created });
+      let finResult = { alreadyExists: false, count: 0 };
+      if (b.generateFinancialNow) {
+        finResult = await generatePayablesForPurchaseOrder(tenantId, created, {
+          installments,
+          firstDueDate,
+          paymentMethod,
+          bankAccountId: b.bankAccountId ? Number(b.bankAccountId) : null,
+          invoiceNumber: created.invoiceNumber,
+        });
+      }
+
+      await logAudit(req, 'CREATE_PURCHASE_ORDER', 'purchase_orders', created.id, {
+        poNumber,
+        total,
+        itemsCount: normalizedItems.length,
+        financialGenerated: finResult.count > 0,
+      });
+
+      res.status(201).json({
+        purchaseOrder: {
+          ...created,
+          financialGenerated: finResult.count > 0,
+        },
+        financialEntriesCreated: finResult.count,
+      });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao emitir pedido de compra.');
     }
   },
 );
 
-erpRouter.post(
-  '/purchases/:id/receive',
+erpRouter.put(
+  '/purchases/:id',
   requireAuth,
-  requireRole(['admin', 'estoque']),
+  requireRole(['admin', 'estoque', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const [existing] = await db
+        .select()
+        .from(purchaseOrders)
+        .where(and(eq(purchaseOrders.id, id), eq(purchaseOrders.tenantId, tenantId)))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Pedido de compra não encontrado.' });
+        return;
+      }
+
+      const b = req.body;
+      let itemsJson = existing.itemsJson;
+      let subtotal = existing.subtotal;
+
+      if (Array.isArray(b.items) && b.items.length > 0) {
+        const normalized = b.items.map((i: any) => {
+          const qty = Math.max(0.01, Number(i.quantity || 1));
+          const unitCost = Math.max(0, roundMoney(Number(i.unitCost || 0)));
+          const itemDiscount = Math.max(0, roundMoney(Number(i.discount || 0)));
+          return {
+            rawMaterialId: i.rawMaterialId ? Number(i.rawMaterialId) : null,
+            productId: i.productId ? Number(i.productId) : null,
+            sku: String(i.sku || '').trim(),
+            description: String(i.description || 'Item').trim(),
+            unit: String(i.unit || 'un').trim(),
+            quantity: qty,
+            unitCost,
+            discount: itemDiscount,
+            total: Math.max(0, roundMoney(qty * unitCost - itemDiscount)),
+          };
+        });
+        itemsJson = JSON.stringify(normalized);
+        subtotal = roundMoney(normalized.reduce((s: number, it: any) => s + it.total, 0));
+      }
+
+      const discount = b.discount !== undefined ? Math.max(0, roundMoney(Number(b.discount))) : Number(existing.discount || 0);
+      const taxAmount = b.taxAmount !== undefined ? Math.max(0, roundMoney(Number(b.taxAmount))) : Number(existing.taxAmount || 0);
+      const freight = b.freight !== undefined ? Math.max(0, roundMoney(Number(b.freight))) : Number(existing.freight || 0);
+      const total = Math.max(0, roundMoney(subtotal - discount + freight + taxAmount));
+
+      let supplierName = b.supplierName !== undefined ? String(b.supplierName) : existing.supplierName;
+      const supplierId = b.supplierId !== undefined ? (b.supplierId ? Number(b.supplierId) : null) : existing.supplierId;
+      if (supplierId && !supplierName) {
+        const [s] = await db.select().from(suppliers).where(eq(suppliers.id, supplierId)).limit(1);
+        if (s) supplierName = s.tradeName;
+      }
+
+      const [updated] = await db
+        .update(purchaseOrders)
+        .set({
+          supplierId,
+          supplierName,
+          status: b.status !== undefined ? String(b.status) : existing.status,
+          itemsJson,
+          subtotal,
+          discount,
+          taxAmount,
+          freight,
+          freightType: b.freightType !== undefined ? String(b.freightType) : existing.freightType,
+          carrier: b.carrier !== undefined ? String(b.carrier).trim() : existing.carrier,
+          total,
+          paymentMethod: b.paymentMethod !== undefined ? String(b.paymentMethod) : existing.paymentMethod,
+          paymentTerms: b.paymentTerms !== undefined ? String(b.paymentTerms) : existing.paymentTerms,
+          installments: b.installments !== undefined ? Math.max(1, Math.min(12, Number(b.installments))) : existing.installments,
+          firstDueDate: b.firstDueDate !== undefined ? String(b.firstDueDate) : existing.firstDueDate,
+          buyerName: b.buyerName !== undefined ? String(b.buyerName).trim() : existing.buyerName,
+          costCenter: b.costCenter !== undefined ? String(b.costCenter).trim() : existing.costCenter,
+          deliveryAddress: b.deliveryAddress !== undefined ? String(b.deliveryAddress).trim() : existing.deliveryAddress,
+          expectedDate: b.expectedDate !== undefined ? String(b.expectedDate) : existing.expectedDate,
+          invoiceNumber: b.invoiceNumber !== undefined ? String(b.invoiceNumber).trim() : existing.invoiceNumber,
+          bankAccountId: b.bankAccountId !== undefined ? (b.bankAccountId ? Number(b.bankAccountId) : null) : existing.bankAccountId,
+          notes: b.notes !== undefined ? String(b.notes).trim() : existing.notes,
+        })
+        .where(eq(purchaseOrders.id, id))
+        .returning();
+
+      await logAudit(req, 'UPDATE_PURCHASE_ORDER', 'purchase_orders', id, { status: updated.status, total: updated.total });
+      res.json({ purchaseOrder: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar pedido de compra.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/purchases/:id/generate-finance',
+  requireAuth,
+  requireRole(['admin', 'estoque', 'financeiro']),
   async (req: AuthRequest, res) => {
     try {
       const tenantId = req.tenantId!;
@@ -2921,78 +3488,202 @@ erpRouter.post(
         res.status(404).json({ error: 'Pedido de compra não encontrado.' });
         return;
       }
-      if (po.status === 'received') {
-        res.status(409).json({ error: 'Este pedido de compra já foi recebido.' });
+
+      const b = req.body || {};
+      const result = await generatePayablesForPurchaseOrder(tenantId, po, {
+        installments: b.installments ? Number(b.installments) : undefined,
+        firstDueDate: b.firstDueDate ? String(b.firstDueDate) : undefined,
+        paymentMethod: b.paymentMethod ? String(b.paymentMethod) : undefined,
+        bankAccountId: b.bankAccountId ? Number(b.bankAccountId) : undefined,
+        invoiceNumber: b.invoiceNumber ? String(b.invoiceNumber) : undefined,
+      });
+
+      if (result.alreadyExists) {
+        res.status(409).json({
+          error: `O financeiro deste pedido já foi gerado (${result.count} parcela(s) lançada(s) em Contas a Pagar).`,
+        });
         return;
       }
 
+      await logAudit(req, 'GENERATE_PO_FINANCE', 'purchase_orders', po.id, {
+        poNumber: po.poNumber,
+        installments: result.count,
+      });
+
+      res.status(201).json({
+        count: result.count,
+        message: `${result.count} lançamento(s) gerado(s) em Contas a Pagar no Módulo Financeiro.`,
+      });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao gerar financeiro do pedido de compra.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/purchases/:id/receive',
+  requireAuth,
+  requireRole(['admin', 'estoque', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const [po] = await db
+        .select()
+        .from(purchaseOrders)
+        .where(and(eq(purchaseOrders.id, id), eq(purchaseOrders.tenantId, tenantId)))
+        .limit(1);
+
+      if (!po) {
+        res.status(404).json({ error: 'Pedido de compra não encontrado.' });
+        return;
+      }
+      if (po.status === 'received' && po.deliveredConfirmed) {
+        res.status(409).json({ error: 'A entrega deste pedido de compra já foi confirmada.' });
+        return;
+      }
+
+      const b = req.body || {};
+      const updateStock = b.updateStock !== false;
+      const generateFinancial = b.generateFinancial !== false;
+      const invoiceNumber = String(b.invoiceNumber ?? po.invoiceNumber ?? '').trim();
+      const deliveredBy = String(b.deliveredBy ?? req.dbUser?.name ?? req.dbUser?.email ?? 'Equipe Estoque').trim();
+      const deliveryNotes = String(b.deliveryNotes ?? '').trim();
+      const deliveredDate = b.deliveredAt ? new Date(`${String(b.deliveredAt).slice(0, 10)}T12:00:00`) : new Date();
+
       const items = safeParseJson<any[]>(po.itemsJson, []);
-      for (const item of items) {
-        const qty = Number(item.quantity || 0);
-        const unitCost = Number(item.unitCost || 0);
-        if (item.rawMaterialId) {
-          const [rm] = await db
-            .select()
-            .from(rawMaterials)
-            .where(and(eq(rawMaterials.id, Number(item.rawMaterialId)), eq(rawMaterials.tenantId, tenantId)))
-            .limit(1);
-          if (rm) {
-            const newQty = rm.quantity + qty;
-            const newAvg = newQty > 0 ? (rm.quantity * rm.avgCost + qty * unitCost) / newQty : unitCost;
-            await db
-              .update(rawMaterials)
-              .set({
-                quantity: newQty,
-                acquisitionCost: unitCost,
-                avgCost: Number(newAvg.toFixed(2)),
-              })
-              .where(eq(rawMaterials.id, rm.id));
-            await db.insert(stockMovements).values({
-              tenantId,
-              itemType: 'raw_material',
-              itemId: rm.id,
-              itemName: rm.description,
-              movementType: 'in',
-              quantity: qty,
-              unitCost,
-              referenceType: 'purchase',
-              referenceId: po.id,
-              notes: `Recebimento Pedido de Compra ${po.poNumber}`,
-              createdBy: req.dbUser?.email ?? 'sistema',
-            });
+      if (updateStock) {
+        for (const item of items) {
+          const qty = Number(item.quantity || 0);
+          const unitCost = Number(item.unitCost || 0);
+          if (qty <= 0) continue;
+
+          if (item.rawMaterialId) {
+            const [rm] = await db
+              .select()
+              .from(rawMaterials)
+              .where(and(eq(rawMaterials.id, Number(item.rawMaterialId)), eq(rawMaterials.tenantId, tenantId)))
+              .limit(1);
+            if (rm) {
+              const newQty = rm.quantity + qty;
+              const newAvg = newQty > 0 ? (rm.quantity * rm.avgCost + qty * unitCost) / newQty : unitCost;
+              await db
+                .update(rawMaterials)
+                .set({
+                  quantity: newQty,
+                  acquisitionCost: unitCost,
+                  avgCost: Number(newAvg.toFixed(2)),
+                })
+                .where(eq(rawMaterials.id, rm.id));
+              await db.insert(stockMovements).values({
+                tenantId,
+                itemType: 'raw_material',
+                itemId: rm.id,
+                itemName: rm.description,
+                movementType: 'in',
+                quantity: qty,
+                unitCost,
+                referenceType: 'purchase',
+                referenceId: po.id,
+                notes: `Entrega confirmada ${po.poNumber}${invoiceNumber ? ` · NF-e ${invoiceNumber}` : ''}`,
+                createdBy: req.dbUser?.email ?? 'sistema',
+              });
+            }
+          } else if (item.productId) {
+            const [prod] = await db
+              .select()
+              .from(products)
+              .where(and(eq(products.id, Number(item.productId)), eq(products.tenantId, tenantId)))
+              .limit(1);
+            if (prod) {
+              await db
+                .update(products)
+                .set({ stockQty: prod.stockQty + Math.round(qty) })
+                .where(eq(products.id, prod.id));
+              await db.insert(stockMovements).values({
+                tenantId,
+                itemType: 'product',
+                itemId: prod.id,
+                itemName: prod.name,
+                movementType: 'in',
+                quantity: qty,
+                unitCost,
+                referenceType: 'purchase',
+                referenceId: po.id,
+                notes: `Entrega confirmada ${po.poNumber}${invoiceNumber ? ` · NF-e ${invoiceNumber}` : ''}`,
+                createdBy: req.dbUser?.email ?? 'sistema',
+              });
+            }
           }
         }
       }
 
-      // Generate linked Accounts Payable automatically
-      const dueDate = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
-      await db.insert(financialTransactions).values({
-        tenantId,
-        type: 'payable',
-        category: 'Compra de Matéria-Prima',
-        costCenter: 'Produção',
-        expenseNature: 'variavel',
-        description: `Compra ${po.poNumber} — ${po.supplierName}`,
-        amount: po.total,
-        paidAmount: 0,
-        dueDate,
-        status: 'pending',
-        paymentMethod: 'Boleto',
-        referenceType: 'purchase',
-        referenceId: po.id,
-        supplierId: po.supplierId,
-      });
+      let finResult = { alreadyExists: po.financialGenerated, count: 0 };
+      if (generateFinancial) {
+        finResult = await generatePayablesForPurchaseOrder(tenantId, po, {
+          installments: b.installments ? Number(b.installments) : undefined,
+          firstDueDate: b.firstDueDate ? String(b.firstDueDate) : undefined,
+          paymentMethod: b.paymentMethod ? String(b.paymentMethod) : undefined,
+          bankAccountId: b.bankAccountId ? Number(b.bankAccountId) : undefined,
+          invoiceNumber,
+        });
+      }
 
       const [updated] = await db
         .update(purchaseOrders)
-        .set({ status: 'received', receivedAt: new Date() })
+        .set({
+          status: 'received',
+          deliveredConfirmed: true,
+          deliveredBy,
+          deliveryNotes,
+          invoiceNumber,
+          receivedAt: deliveredDate,
+        })
         .where(eq(purchaseOrders.id, po.id))
         .returning();
 
-      await logAudit(req, 'RECEIVE_PURCHASE_ORDER', 'purchase_orders', po.id, { poNumber: po.poNumber, total: po.total });
-      res.json({ purchaseOrder: updated });
+      await logAudit(req, 'RECEIVE_PURCHASE_ORDER', 'purchase_orders', po.id, {
+        poNumber: po.poNumber,
+        invoiceNumber,
+        updateStock,
+        financialEntriesCreated: finResult.count,
+      });
+
+      res.json({
+        purchaseOrder: updated,
+        financialEntriesCreated: finResult.count,
+        message: `Entrega confirmada!${updateStock ? ' Estoque e custo médio atualizados.' : ''}${
+          finResult.count > 0 ? ` ${finResult.count} lançamento(s) gerado(s) no Financeiro.` : ''
+        }`,
+      });
     } catch (err) {
-      sanitizeError(res, err, 'Erro ao receber mercadorias do pedido de compra.');
+      sanitizeError(res, err, 'Erro ao confirmar entrega do pedido de compra.');
+    }
+  },
+);
+
+erpRouter.delete(
+  '/purchases/:id',
+  requireAuth,
+  requireRole(['admin', 'estoque']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const [existing] = await db
+        .select()
+        .from(purchaseOrders)
+        .where(and(eq(purchaseOrders.id, id), eq(purchaseOrders.tenantId, tenantId)))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Pedido de compra não encontrado.' });
+        return;
+      }
+      await db.delete(purchaseOrders).where(eq(purchaseOrders.id, id));
+      await logAudit(req, 'DELETE_PURCHASE_ORDER', 'purchase_orders', id, { poNumber: existing.poNumber });
+      res.json({ deleted: true });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao excluir pedido de compra.');
     }
   },
 );
@@ -3132,8 +3823,45 @@ erpRouter.patch(
 );
 
 // ============================================================
-// 15. FINANCIAL CONTROL (AP, AR, CASH FLOW, DRE)
+// 15. FINANCIAL CONTROL PRO (AP/AR, TESOURARIA, PRÓ-LABORE, FOLHA & DRE)
 // ============================================================
+async function ensureDefaultBankAccount(tenantId: number) {
+  const existing = await db
+    .select()
+    .from(bankAccounts)
+    .where(eq(bankAccounts.tenantId, tenantId))
+    .orderBy(bankAccounts.id);
+
+  if (existing.length > 0) return existing;
+
+  const [comp] = await db.select().from(companies).where(eq(companies.id, tenantId)).limit(1);
+  let bankInfo: Record<string, any> = {};
+  try {
+    bankInfo = JSON.parse(comp?.bankInfoJson || '{}');
+  } catch {
+    bankInfo = {};
+  }
+
+  const [created] = await db
+    .insert(bankAccounts)
+    .values({
+      tenantId,
+      name: bankInfo.banco ? `Conta Principal — ${bankInfo.banco}` : 'Conta Principal / Caixa',
+      bankName: String(bankInfo.banco || 'Caixa da Empresa'),
+      accountType: bankInfo.banco ? 'corrente' : 'caixa',
+      agency: String(bankInfo.agencia || ''),
+      accountNumber: String(bankInfo.conta || ''),
+      pixKey: String(comp?.pixKey || ''),
+      initialBalance: 0,
+      isDefault: true,
+      active: true,
+      notes: 'Conta principal inicial criada automaticamente a partir do cadastro da empresa.',
+    })
+    .returning();
+
+  return [created];
+}
+
 erpRouter.get(
   '/finance',
   requireAuth,
@@ -3141,49 +3869,177 @@ erpRouter.get(
   async (req: AuthRequest, res) => {
     try {
       const tenantId = req.tenantId!;
-      const rows = await db
-        .select()
-        .from(financialTransactions)
-        .where(eq(financialTransactions.tenantId, tenantId))
-        .orderBy(desc(financialTransactions.dueDate), desc(financialTransactions.id));
+      const drePeriod = String(req.query['drePeriod'] || 'all').trim();
+      const dreRegime = req.query['dreRegime'] === 'caixa' ? 'caixa' : 'competencia';
+
+      const [accountsRaw, peopleRaw, rows] = await Promise.all([
+        ensureDefaultBankAccount(tenantId),
+        db
+          .select()
+          .from(financialPeople)
+          .where(eq(financialPeople.tenantId, tenantId))
+          .orderBy(financialPeople.personType, financialPeople.name),
+        db
+          .select()
+          .from(financialTransactions)
+          .where(eq(financialTransactions.tenantId, tenantId))
+          .orderBy(desc(financialTransactions.dueDate), desc(financialTransactions.id)),
+      ]);
 
       const todayStr = new Date().toISOString().slice(0, 10);
+      const in30d = new Date(Date.now() + 30 * 86400000).toISOString().slice(0, 10);
+      const in60d = new Date(Date.now() + 60 * 86400000).toISOString().slice(0, 10);
+      const in90d = new Date(Date.now() + 90 * 86400000).toISOString().slice(0, 10);
+
       const enriched = rows.map((t) => ({
         ...t,
         computedStatus:
           t.status === 'pending' && t.dueDate < todayStr ? 'overdue' : t.status,
       }));
 
-      const totalReceived = enriched
-        .filter((t) => t.type === 'receivable' && t.status === 'paid')
-        .reduce((a, t) => a + t.paidAmount, 0);
-      const totalPaid = enriched
-        .filter((t) => t.type === 'payable' && t.status === 'paid')
-        .reduce((a, t) => a + t.paidAmount, 0);
-      const pendingReceivable = enriched
-        .filter((t) => t.type === 'receivable' && t.status === 'pending')
-        .reduce((a, t) => a + t.amount, 0);
-      const pendingPayable = enriched
-        .filter((t) => t.type === 'payable' && t.status === 'pending')
-        .reduce((a, t) => a + t.amount, 0);
-      const overdueReceivable = enriched
-        .filter((t) => t.type === 'receivable' && t.computedStatus === 'overdue')
-        .reduce((a, t) => a + t.amount, 0);
+      const nonCancelled = enriched.filter((t) => t.status !== 'cancelled');
+      const nonTransfer = nonCancelled.filter(
+        (t) => t.referenceType !== 'transfer' && t.expenseNature !== 'transferencia',
+      );
+
+      const totalReceived = roundMoney(
+        nonTransfer
+          .filter((t) => t.type === 'receivable' && t.status === 'paid')
+          .reduce((a, t) => a + Number(t.paidAmount || t.amount || 0), 0),
+      );
+      const totalPaid = roundMoney(
+        nonTransfer
+          .filter((t) => t.type === 'payable' && t.status === 'paid')
+          .reduce((a, t) => a + Number(t.paidAmount || t.amount || 0), 0),
+      );
+      const pendingReceivable = roundMoney(
+        nonTransfer
+          .filter((t) => t.type === 'receivable' && t.status === 'pending')
+          .reduce((a, t) => a + Math.max(0, Number(t.amount || 0) - Number(t.paidAmount || 0)), 0),
+      );
+      const pendingPayable = roundMoney(
+        nonTransfer
+          .filter((t) => t.type === 'payable' && t.status === 'pending')
+          .reduce((a, t) => a + Math.max(0, Number(t.amount || 0) - Number(t.paidAmount || 0)), 0),
+      );
+      const overdueReceivable = roundMoney(
+        nonTransfer
+          .filter((t) => t.type === 'receivable' && t.computedStatus === 'overdue')
+          .reduce((a, t) => a + Math.max(0, Number(t.amount || 0) - Number(t.paidAmount || 0)), 0),
+      );
+      const overduePayable = roundMoney(
+        nonTransfer
+          .filter((t) => t.type === 'payable' && t.computedStatus === 'overdue')
+          .reduce((a, t) => a + Math.max(0, Number(t.amount || 0) - Number(t.paidAmount || 0)), 0),
+      );
+
+      const totalReceivableVolume = roundMoney(totalReceived + pendingReceivable);
+      const delinquencyRate =
+        totalReceivableVolume > 0 ? roundMoney((overdueReceivable / totalReceivableVolume) * 100) : 0;
+
+      // Bank account balances (including transfers; unlinked legacy transactions roll into default account)
+      const defaultAccount = accountsRaw.find((a) => a.isDefault) || accountsRaw[0];
+      const accountsWithBalances = accountsRaw.map((acc) => {
+        const linked = nonCancelled.filter((t) =>
+          t.bankAccountId ? t.bankAccountId === acc.id : defaultAccount && acc.id === defaultAccount.id,
+        );
+        const totalIn = roundMoney(
+          linked
+            .filter((t) => t.type === 'receivable' && t.status === 'paid')
+            .reduce((s, t) => s + Number(t.paidAmount || t.amount || 0), 0),
+        );
+        const totalOut = roundMoney(
+          linked
+            .filter((t) => t.type === 'payable' && t.status === 'paid')
+            .reduce((s, t) => s + Number(t.paidAmount || t.amount || 0), 0),
+        );
+        const pendingIn = roundMoney(
+          linked
+            .filter((t) => t.type === 'receivable' && t.status === 'pending')
+            .reduce((s, t) => s + Math.max(0, Number(t.amount || 0) - Number(t.paidAmount || 0)), 0),
+        );
+        const pendingOut = roundMoney(
+          linked
+            .filter((t) => t.type === 'payable' && t.status === 'pending')
+            .reduce((s, t) => s + Math.max(0, Number(t.amount || 0) - Number(t.paidAmount || 0)), 0),
+        );
+        const currentBalance = roundMoney(Number(acc.initialBalance || 0) + totalIn - totalOut);
+        return {
+          ...acc,
+          totalIn,
+          totalOut,
+          pendingIn,
+          pendingOut,
+          currentBalance,
+        };
+      });
+
+      const totalInitialBalances = roundMoney(
+        accountsRaw.filter((a) => a.active).reduce((s, a) => s + Number(a.initialBalance || 0), 0),
+      );
+      const bankAccountsBalance = roundMoney(
+        accountsWithBalances.filter((a) => a.active).reduce((s, a) => s + Number(a.currentBalance || 0), 0),
+      );
+
+      const calcProjectedUntil = (limitDate: string) => {
+        const futureIn = nonTransfer
+          .filter((t) => t.type === 'receivable' && t.status === 'pending' && t.dueDate <= limitDate)
+          .reduce((s, t) => s + Math.max(0, Number(t.amount || 0) - Number(t.paidAmount || 0)), 0);
+        const futureOut = nonTransfer
+          .filter((t) => t.type === 'payable' && t.status === 'pending' && t.dueDate <= limitDate)
+          .reduce((s, t) => s + Math.max(0, Number(t.amount || 0) - Number(t.paidAmount || 0)), 0);
+        return roundMoney(bankAccountsBalance + futureIn - futureOut);
+      };
+
+      const activePeople = peopleRaw.filter((p) => p.active);
+      let monthlyPayrollCommitment = 0;
+      let monthlyProLaboreCommitment = 0;
+      let monthlyEmployerCharges = 0;
+      for (const p of activePeople) {
+        const calc = computePersonPayroll(p);
+        if (p.personType === 'socio') {
+          monthlyProLaboreCommitment = roundMoney(monthlyProLaboreCommitment + calc.baseAmount);
+        } else {
+          monthlyPayrollCommitment = roundMoney(monthlyPayrollCommitment + calc.netAmount);
+        }
+        monthlyEmployerCharges = roundMoney(monthlyEmployerCharges + calc.employerCharges);
+      }
+
+      const unreconciledCount = nonCancelled.filter((t) => t.status === 'paid' && !t.reconciled).length;
+
+      const dre = computeDreReport(enriched, { regime: dreRegime, period: drePeriod });
+      const cashFlowSeries = computeCashFlowSeries(enriched, totalInitialBalances);
+      const breakdown = computeCategoryBreakdown(enriched);
 
       res.json({
         transactions: enriched,
+        bankAccounts: accountsWithBalances,
+        people: peopleRaw,
+        dre,
+        cashFlowSeries,
+        breakdown,
         summary: {
           totalReceived,
           totalPaid,
-          balance: totalReceived - totalPaid,
+          balance: roundMoney(totalReceived - totalPaid),
+          bankAccountsBalance,
           pendingReceivable,
           pendingPayable,
-          projectedBalance: totalReceived - totalPaid + pendingReceivable - pendingPayable,
+          projectedBalance: roundMoney(bankAccountsBalance + pendingReceivable - pendingPayable),
           overdueReceivable,
+          overduePayable,
+          delinquencyRate,
+          projected30d: calcProjectedUntil(in30d),
+          projected60d: calcProjectedUntil(in60d),
+          projected90d: calcProjectedUntil(in90d),
+          monthlyPayrollCommitment,
+          monthlyProLaboreCommitment,
+          monthlyEmployerCharges,
+          unreconciledCount,
         },
       });
     } catch (err) {
-      sanitizeError(res, err, 'Erro ao carregar lançamentos financeiros.');
+      sanitizeError(res, err, 'Erro ao carregar módulo financeiro.');
     }
   },
 );
@@ -3194,37 +4050,91 @@ erpRouter.post(
   requireRole(['admin', 'financeiro']),
   async (req: AuthRequest, res) => {
     try {
+      const tenantId = req.tenantId!;
       const b = req.body;
       if (!b.description || !b.amount || !b.dueDate) {
         res.status(400).json({ error: 'Descrição, valor e vencimento são obrigatórios.' });
         return;
       }
-      const isPaid = b.status === 'paid';
-      const [created] = await db
-        .insert(financialTransactions)
-        .values({
-          tenantId: req.tenantId!,
-          type: b.type === 'receivable' ? 'receivable' : 'payable',
-          category: String(b.category ?? 'Despesas Administrativas'),
-          costCenter: String(b.costCenter ?? 'Administrativo'),
-          expenseNature: String(b.expenseNature ?? 'fixa'),
-          description: String(b.description).trim(),
-          amount: Number(b.amount),
-          paidAmount: isPaid ? Number(b.amount) : 0,
-          dueDate: String(b.dueDate),
-          paidAt: isPaid ? String(b.paidAt || new Date().toISOString().slice(0, 10)) : null,
-          status: isPaid ? 'paid' : 'pending',
-          paymentMethod: String(b.paymentMethod ?? 'PIX'),
-          reconciled: Boolean(b.reconciled ?? isPaid),
-          referenceType: 'manual',
-        })
-        .returning();
 
-      await logAudit(req, 'CREATE_FINANCIAL_TX', 'financial_transactions', created.id, {
-        type: created.type,
-        amount: created.amount,
+      const baseAmount = roundMoney(Number(b.amount));
+      if (baseAmount <= 0) {
+        res.status(400).json({ error: 'Informe um valor maior que zero.' });
+        return;
+      }
+
+      const mode = b.scheduleMode === 'installments' ? 'installments' : b.scheduleMode === 'recurrence' ? 'recurrence' : 'single';
+      const count =
+        mode === 'single'
+          ? 1
+          : Math.max(1, Math.min(24, Math.floor(Number(b.installmentsCount || b.recurrenceMonths || 1))));
+
+      const recurrenceGroup = count > 1 ? `GRP-${Date.now()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}` : '';
+      const bankAccountId = b.bankAccountId ? Number(b.bankAccountId) : null;
+      const personId = b.personId ? Number(b.personId) : null;
+
+      const createdRows = [];
+      for (let i = 0; i < count; i++) {
+        const dueDate = i === 0 ? String(b.dueDate) : addMonthsToIsoDate(String(b.dueDate), i);
+        const competenceMonth =
+          i === 0 && b.competenceMonth
+            ? String(b.competenceMonth).slice(0, 7)
+            : dueDate.slice(0, 7);
+
+        let entryAmount = baseAmount;
+        if (mode === 'installments' && count > 1) {
+          const perPart = roundMoney(baseAmount / count);
+          entryAmount = i === count - 1 ? roundMoney(baseAmount - perPart * (count - 1)) : perPart;
+        }
+
+        const isPaid = i === 0 && b.status === 'paid';
+        const descText =
+          count > 1 && mode === 'installments'
+            ? `${String(b.description).trim()} (${i + 1}/${count})`
+            : count > 1 && mode === 'recurrence'
+              ? `${String(b.description).trim()} — ${competenceMonth.slice(5, 7)}/${competenceMonth.slice(0, 4)}`
+              : String(b.description).trim();
+
+        const [created] = await db
+          .insert(financialTransactions)
+          .values({
+            tenantId,
+            type: b.type === 'receivable' ? 'receivable' : 'payable',
+            category: String(b.category ?? 'Despesas Administrativas'),
+            costCenter: String(b.costCenter ?? 'Administrativo'),
+            expenseNature: String(b.expenseNature ?? 'fixa'),
+            description: descText,
+            amount: entryAmount,
+            paidAmount: isPaid ? entryAmount : 0,
+            interestAmount: 0,
+            discountAmount: 0,
+            dueDate,
+            competenceMonth,
+            paidAt: isPaid ? String(b.paidAt || new Date().toISOString().slice(0, 10)) : null,
+            status: isPaid ? 'paid' : 'pending',
+            paymentMethod: String(b.paymentMethod ?? 'PIX'),
+            installmentNumber: i + 1,
+            totalInstallments: count,
+            reconciled: Boolean(b.reconciled ?? isPaid),
+            documentNumber: String(b.documentNumber ?? '').trim(),
+            recurrenceGroup,
+            notes: String(b.notes ?? '').trim(),
+            referenceType: String(b.referenceType ?? 'manual'),
+            bankAccountId,
+            personId,
+          })
+          .returning();
+
+        createdRows.push(created);
+      }
+
+      await logAudit(req, 'CREATE_FINANCIAL_TX', 'financial_transactions', createdRows[0]?.id ?? '', {
+        count: createdRows.length,
+        mode,
+        totalAmount: baseAmount,
       });
-      res.status(201).json({ transaction: created });
+
+      res.status(201).json({ transaction: createdRows[0], transactions: createdRows });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao registrar lançamento financeiro.');
     }
@@ -3248,23 +4158,705 @@ erpRouter.patch(
         res.status(404).json({ error: 'Lançamento não encontrado.' });
         return;
       }
+
       const b = req.body;
-      const markPaid = b.status === 'paid';
+      const nextAmount = b.amount !== undefined ? roundMoney(Number(b.amount)) : existing.amount;
+      const nextInterest = b.interestAmount !== undefined ? roundMoney(Number(b.interestAmount)) : Number(existing.interestAmount || 0);
+      const nextDiscount = b.discountAmount !== undefined ? roundMoney(Number(b.discountAmount)) : Number(existing.discountAmount || 0);
+      const effectiveDueTotal = Math.max(0, roundMoney(nextAmount + nextInterest - nextDiscount));
+
+      let nextStatus = b.status ? String(b.status) : existing.status;
+      let nextPaidAmount = existing.paidAmount;
+      let nextPaidAt = existing.paidAt;
+      let nextReconciled = b.reconciled !== undefined ? Boolean(b.reconciled) : existing.reconciled;
+
+      if (b.partialPaymentAmount !== undefined && Number(b.partialPaymentAmount) > 0) {
+        nextPaidAmount = roundMoney(Number(existing.paidAmount || 0) + Number(b.partialPaymentAmount));
+        if (nextPaidAmount >= effectiveDueTotal) {
+          nextPaidAmount = effectiveDueTotal;
+          nextStatus = 'paid';
+          nextPaidAt = String(b.paidAt || new Date().toISOString().slice(0, 10));
+          if (b.reconciled === undefined) nextReconciled = true;
+        } else {
+          nextStatus = 'pending';
+        }
+      } else if (nextStatus === 'paid' && existing.status !== 'paid') {
+        nextPaidAmount =
+          b.paidAmount !== undefined ? roundMoney(Number(b.paidAmount)) : effectiveDueTotal;
+        nextPaidAt = String(b.paidAt || new Date().toISOString().slice(0, 10));
+        if (b.reconciled === undefined) nextReconciled = true;
+      } else if (nextStatus === 'pending' && existing.status === 'paid') {
+        nextPaidAmount = 0;
+        nextPaidAt = null;
+        nextReconciled = false;
+      } else if (b.paidAmount !== undefined) {
+        nextPaidAmount = roundMoney(Number(b.paidAmount));
+      }
+
       const [updated] = await db
         .update(financialTransactions)
         .set({
-          status: b.status ? String(b.status) : existing.status,
-          paidAmount: markPaid ? existing.amount : b.paidAmount !== undefined ? Number(b.paidAmount) : existing.paidAmount,
-          paidAt: markPaid ? new Date().toISOString().slice(0, 10) : existing.paidAt,
-          reconciled: b.reconciled !== undefined ? Boolean(b.reconciled) : markPaid ? true : existing.reconciled,
+          type: b.type === 'receivable' || b.type === 'payable' ? b.type : existing.type,
+          category: b.category !== undefined ? String(b.category) : existing.category,
+          costCenter: b.costCenter !== undefined ? String(b.costCenter) : existing.costCenter,
+          expenseNature: b.expenseNature !== undefined ? String(b.expenseNature) : existing.expenseNature,
+          description: b.description !== undefined ? String(b.description).trim() : existing.description,
+          amount: nextAmount,
+          paidAmount: nextPaidAmount,
+          interestAmount: nextInterest,
+          discountAmount: nextDiscount,
+          dueDate: b.dueDate !== undefined ? String(b.dueDate) : existing.dueDate,
+          competenceMonth:
+            b.competenceMonth !== undefined ? String(b.competenceMonth).slice(0, 7) : existing.competenceMonth,
+          paidAt: b.paidAt !== undefined && nextStatus === 'paid' ? String(b.paidAt) : nextPaidAt,
+          status: nextStatus,
+          paymentMethod: b.paymentMethod !== undefined ? String(b.paymentMethod) : existing.paymentMethod,
+          reconciled: nextReconciled,
+          documentNumber: b.documentNumber !== undefined ? String(b.documentNumber).trim() : existing.documentNumber,
+          notes: b.notes !== undefined ? String(b.notes).trim() : existing.notes,
+          bankAccountId:
+            b.bankAccountId !== undefined
+              ? b.bankAccountId
+                ? Number(b.bankAccountId)
+                : null
+              : existing.bankAccountId,
         })
         .where(eq(financialTransactions.id, id))
         .returning();
 
-      await logAudit(req, 'UPDATE_FINANCIAL_TX', 'financial_transactions', id, { status: updated.status });
+      await logAudit(req, 'UPDATE_FINANCIAL_TX', 'financial_transactions', id, {
+        status: updated.status,
+        paidAmount: updated.paidAmount,
+      });
       res.json({ transaction: updated });
     } catch (err) {
       sanitizeError(res, err, 'Erro ao atualizar lançamento financeiro.');
+    }
+  },
+);
+
+erpRouter.delete(
+  '/finance/:id',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const [existing] = await db
+        .select()
+        .from(financialTransactions)
+        .where(and(eq(financialTransactions.id, id), eq(financialTransactions.tenantId, tenantId)))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Lançamento não encontrado.' });
+        return;
+      }
+      await db.delete(financialTransactions).where(eq(financialTransactions.id, id));
+      await logAudit(req, 'DELETE_FINANCIAL_TX', 'financial_transactions', id, {
+        description: existing.description,
+        amount: existing.amount,
+      });
+      res.json({ deleted: true });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao excluir lançamento financeiro.');
+    }
+  },
+);
+
+// --- 15A. CONTAS BANCÁRIAS & TRANSFERÊNCIAS (TESOURARIA) ---
+erpRouter.post(
+  '/finance/accounts',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const b = req.body;
+      if (!b.name) {
+        res.status(400).json({ error: 'Informe o nome da conta bancária ou caixa.' });
+        return;
+      }
+      if (b.isDefault) {
+        await db.update(bankAccounts).set({ isDefault: false }).where(eq(bankAccounts.tenantId, tenantId));
+      }
+      const [created] = await db
+        .insert(bankAccounts)
+        .values({
+          tenantId,
+          name: String(b.name).trim(),
+          bankName: String(b.bankName ?? '').trim(),
+          accountType: String(b.accountType ?? 'corrente'),
+          agency: String(b.agency ?? '').trim(),
+          accountNumber: String(b.accountNumber ?? '').trim(),
+          pixKey: String(b.pixKey ?? '').trim(),
+          initialBalance: roundMoney(Number(b.initialBalance || 0)),
+          isDefault: Boolean(b.isDefault),
+          active: b.active !== false,
+          notes: String(b.notes ?? '').trim(),
+        })
+        .returning();
+
+      await logAudit(req, 'CREATE_BANK_ACCOUNT', 'bank_accounts', created.id, { name: created.name });
+      res.status(201).json({ account: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao criar conta bancária.');
+    }
+  },
+);
+
+erpRouter.patch(
+  '/finance/accounts/:id',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const [existing] = await db
+        .select()
+        .from(bankAccounts)
+        .where(and(eq(bankAccounts.id, id), eq(bankAccounts.tenantId, tenantId)))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Conta bancária não encontrada.' });
+        return;
+      }
+      const b = req.body;
+      if (b.isDefault) {
+        await db.update(bankAccounts).set({ isDefault: false }).where(eq(bankAccounts.tenantId, tenantId));
+      }
+      const [updated] = await db
+        .update(bankAccounts)
+        .set({
+          name: b.name !== undefined ? String(b.name).trim() : existing.name,
+          bankName: b.bankName !== undefined ? String(b.bankName).trim() : existing.bankName,
+          accountType: b.accountType !== undefined ? String(b.accountType) : existing.accountType,
+          agency: b.agency !== undefined ? String(b.agency).trim() : existing.agency,
+          accountNumber: b.accountNumber !== undefined ? String(b.accountNumber).trim() : existing.accountNumber,
+          pixKey: b.pixKey !== undefined ? String(b.pixKey).trim() : existing.pixKey,
+          initialBalance: b.initialBalance !== undefined ? roundMoney(Number(b.initialBalance)) : existing.initialBalance,
+          isDefault: b.isDefault !== undefined ? Boolean(b.isDefault) : existing.isDefault,
+          active: b.active !== undefined ? Boolean(b.active) : existing.active,
+          notes: b.notes !== undefined ? String(b.notes).trim() : existing.notes,
+        })
+        .where(eq(bankAccounts.id, id))
+        .returning();
+
+      await logAudit(req, 'UPDATE_BANK_ACCOUNT', 'bank_accounts', id, { name: updated.name });
+      res.json({ account: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar conta bancária.');
+    }
+  },
+);
+
+erpRouter.delete(
+  '/finance/accounts/:id',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const [existing] = await db
+        .select()
+        .from(bankAccounts)
+        .where(and(eq(bankAccounts.id, id), eq(bankAccounts.tenantId, tenantId)))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Conta bancária não encontrada.' });
+        return;
+      }
+      await db.delete(bankAccounts).where(eq(bankAccounts.id, id));
+      await logAudit(req, 'DELETE_BANK_ACCOUNT', 'bank_accounts', id, { name: existing.name });
+      res.json({ deleted: true });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao remover conta bancária.');
+    }
+  },
+);
+
+erpRouter.post(
+  '/finance/transfers',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const { fromAccountId, toAccountId, amount, transferDate, description } = req.body;
+      const val = roundMoney(Number(amount || 0));
+      if (!fromAccountId || !toAccountId || Number(fromAccountId) === Number(toAccountId) || val <= 0) {
+        res.status(400).json({ error: 'Selecione contas de origem e destino diferentes e informe um valor positivo.' });
+        return;
+      }
+
+      const [fromAcc] = await db
+        .select()
+        .from(bankAccounts)
+        .where(and(eq(bankAccounts.id, Number(fromAccountId)), eq(bankAccounts.tenantId, tenantId)))
+        .limit(1);
+      const [toAcc] = await db
+        .select()
+        .from(bankAccounts)
+        .where(and(eq(bankAccounts.id, Number(toAccountId)), eq(bankAccounts.tenantId, tenantId)))
+        .limit(1);
+
+      if (!fromAcc || !toAcc) {
+        res.status(404).json({ error: 'Conta de origem ou destino não encontrada.' });
+        return;
+      }
+
+      const dateStr = String(transferDate || new Date().toISOString().slice(0, 10));
+      const compMonth = dateStr.slice(0, 7);
+      const groupId = `TRF-${Date.now()}`;
+      const note = String(description || `Transferência entre contas: ${fromAcc.name} → ${toAcc.name}`).trim();
+
+      await db.insert(financialTransactions).values([
+        {
+          tenantId,
+          type: 'payable',
+          category: 'Transferência entre Contas',
+          costCenter: 'Tesouraria',
+          expenseNature: 'transferencia',
+          description: `Saída p/ ${toAcc.name} — ${note}`,
+          amount: val,
+          paidAmount: val,
+          dueDate: dateStr,
+          competenceMonth: compMonth,
+          paidAt: dateStr,
+          status: 'paid',
+          paymentMethod: 'Transferência / PIX',
+          reconciled: true,
+          recurrenceGroup: groupId,
+          referenceType: 'transfer',
+          bankAccountId: fromAcc.id,
+        },
+        {
+          tenantId,
+          type: 'receivable',
+          category: 'Transferência entre Contas',
+          costCenter: 'Tesouraria',
+          expenseNature: 'transferencia',
+          description: `Entrada de ${fromAcc.name} — ${note}`,
+          amount: val,
+          paidAmount: val,
+          dueDate: dateStr,
+          competenceMonth: compMonth,
+          paidAt: dateStr,
+          status: 'paid',
+          paymentMethod: 'Transferência / PIX',
+          reconciled: true,
+          recurrenceGroup: groupId,
+          referenceType: 'transfer',
+          bankAccountId: toAcc.id,
+        },
+      ]);
+
+      await logAudit(req, 'BANK_TRANSFER', 'bank_accounts', groupId, {
+        from: fromAcc.name,
+        to: toAcc.name,
+        amount: val,
+      });
+
+      res.status(201).json({ message: 'Transferência entre contas registrada com sucesso.' });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao registrar transferência entre contas.');
+    }
+  },
+);
+
+// --- 15B. SÓCIOS (PRÓ-LABORE) & FUNCIONÁRIOS (FOLHA DE PAGAMENTO) ---
+erpRouter.post(
+  '/finance/people',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const b = req.body;
+      if (!b.name) {
+        res.status(400).json({ error: 'Informe o nome completo do sócio ou colaborador.' });
+        return;
+      }
+
+      const personType =
+        b.personType === 'socio' ? 'socio' : b.personType === 'prestador' ? 'prestador' : 'funcionario';
+
+      const [created] = await db
+        .insert(financialPeople)
+        .values({
+          tenantId,
+          personType,
+          name: String(b.name).trim(),
+          document: String(b.document ?? '').trim(),
+          roleTitle: String(b.roleTitle ?? (personType === 'socio' ? 'Sócio-Administrador' : 'Colaborador')).trim(),
+          department: String(b.department ?? (personType === 'socio' ? 'Diretoria' : 'Operacional')).trim(),
+          contractType: String(b.contractType ?? (personType === 'socio' ? 'PRO_LABORE' : 'CLT')),
+          email: String(b.email ?? '').trim(),
+          phone: String(b.phone ?? '').trim(),
+          pixKey: String(b.pixKey ?? '').trim(),
+          bankInfo: String(b.bankInfo ?? '').trim(),
+          baseAmount: roundMoney(Number(b.baseAmount || 0)),
+          benefitsAmount: roundMoney(Number(b.benefitsAmount || 0)),
+          inssPercent: roundMoney(Number(b.inssPercent ?? (personType === 'socio' ? 11 : 0))),
+          irrfAmount: roundMoney(Number(b.irrfAmount || 0)),
+          otherDeductions: roundMoney(Number(b.otherDeductions || 0)),
+          employerChargesPercent: roundMoney(Number(b.employerChargesPercent || 0)),
+          equityPercent: roundMoney(Number(b.equityPercent || 0)),
+          paymentDay: Math.max(1, Math.min(31, Number(b.paymentDay || 5))),
+          admissionDate: String(b.admissionDate ?? new Date().toISOString().slice(0, 10)),
+          active: b.active !== false,
+          notes: String(b.notes ?? '').trim(),
+        })
+        .returning();
+
+      await logAudit(req, 'CREATE_FINANCIAL_PERSON', 'financial_people', created.id, {
+        personType,
+        name: created.name,
+      });
+
+      res.status(201).json({ person: created });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao cadastrar sócio ou colaborador.');
+    }
+  },
+);
+
+erpRouter.patch(
+  '/finance/people/:id',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const [existing] = await db
+        .select()
+        .from(financialPeople)
+        .where(and(eq(financialPeople.id, id), eq(financialPeople.tenantId, tenantId)))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Registro não encontrado.' });
+        return;
+      }
+
+      const b = req.body;
+      const [updated] = await db
+        .update(financialPeople)
+        .set({
+          personType: b.personType !== undefined ? String(b.personType) : existing.personType,
+          name: b.name !== undefined ? String(b.name).trim() : existing.name,
+          document: b.document !== undefined ? String(b.document).trim() : existing.document,
+          roleTitle: b.roleTitle !== undefined ? String(b.roleTitle).trim() : existing.roleTitle,
+          department: b.department !== undefined ? String(b.department).trim() : existing.department,
+          contractType: b.contractType !== undefined ? String(b.contractType) : existing.contractType,
+          email: b.email !== undefined ? String(b.email).trim() : existing.email,
+          phone: b.phone !== undefined ? String(b.phone).trim() : existing.phone,
+          pixKey: b.pixKey !== undefined ? String(b.pixKey).trim() : existing.pixKey,
+          bankInfo: b.bankInfo !== undefined ? String(b.bankInfo).trim() : existing.bankInfo,
+          baseAmount: b.baseAmount !== undefined ? roundMoney(Number(b.baseAmount)) : existing.baseAmount,
+          benefitsAmount: b.benefitsAmount !== undefined ? roundMoney(Number(b.benefitsAmount)) : existing.benefitsAmount,
+          inssPercent: b.inssPercent !== undefined ? roundMoney(Number(b.inssPercent)) : existing.inssPercent,
+          irrfAmount: b.irrfAmount !== undefined ? roundMoney(Number(b.irrfAmount)) : existing.irrfAmount,
+          otherDeductions: b.otherDeductions !== undefined ? roundMoney(Number(b.otherDeductions)) : existing.otherDeductions,
+          employerChargesPercent:
+            b.employerChargesPercent !== undefined
+              ? roundMoney(Number(b.employerChargesPercent))
+              : existing.employerChargesPercent,
+          equityPercent: b.equityPercent !== undefined ? roundMoney(Number(b.equityPercent)) : existing.equityPercent,
+          paymentDay:
+            b.paymentDay !== undefined
+              ? Math.max(1, Math.min(31, Number(b.paymentDay)))
+              : existing.paymentDay,
+          admissionDate: b.admissionDate !== undefined ? String(b.admissionDate) : existing.admissionDate,
+          active: b.active !== undefined ? Boolean(b.active) : existing.active,
+          notes: b.notes !== undefined ? String(b.notes).trim() : existing.notes,
+        })
+        .where(eq(financialPeople.id, id))
+        .returning();
+
+      await logAudit(req, 'UPDATE_FINANCIAL_PERSON', 'financial_people', id, { name: updated.name });
+      res.json({ person: updated });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao atualizar cadastro de pessoal/sócio.');
+    }
+  },
+);
+
+erpRouter.delete(
+  '/finance/people/:id',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const id = Number(req.params['id']);
+      const [existing] = await db
+        .select()
+        .from(financialPeople)
+        .where(and(eq(financialPeople.id, id), eq(financialPeople.tenantId, tenantId)))
+        .limit(1);
+      if (!existing) {
+        res.status(404).json({ error: 'Registro não encontrado.' });
+        return;
+      }
+      await db.delete(financialPeople).where(eq(financialPeople.id, id));
+      await logAudit(req, 'DELETE_FINANCIAL_PERSON', 'financial_people', id, { name: existing.name });
+      res.json({ deleted: true });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao remover registro.');
+    }
+  },
+);
+
+// --- 15C. FECHAMENTO DE FOLHA & PRÓ-LABORE (GERAÇÃO EM LOTE SEM DUPLICIDADE) ---
+erpRouter.post(
+  '/finance/payroll/run',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const {
+        competenceMonth,
+        scope = 'all', // 'all' | 'pro_labore' | 'folha' | 'single'
+        personId,
+        bankAccountId,
+        includeCharges = true,
+        paymentMethod = 'PIX',
+      } = req.body;
+
+      const comp = String(competenceMonth || new Date().toISOString().slice(0, 7)).slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(comp)) {
+        res.status(400).json({ error: 'Competência inválida. Use o formato AAAA-MM.' });
+        return;
+      }
+
+      const allPeople = await db
+        .select()
+        .from(financialPeople)
+        .where(and(eq(financialPeople.tenantId, tenantId), eq(financialPeople.active, true)));
+
+      const targets = allPeople.filter((p) => {
+        if (scope === 'single' && personId) return p.id === Number(personId);
+        if (scope === 'pro_labore') return p.personType === 'socio';
+        if (scope === 'folha') return p.personType !== 'socio';
+        return true;
+      });
+
+      if (targets.length === 0) {
+        res.status(400).json({ error: 'Nenhum cadastro ativo encontrado para lançar nesta competência.' });
+        return;
+      }
+
+      // Check existing non-cancelled payroll/pro-labore transactions for this competence to prevent duplicates
+      const existingTxs = await db
+        .select()
+        .from(financialTransactions)
+        .where(
+          and(
+            eq(financialTransactions.tenantId, tenantId),
+            eq(financialTransactions.competenceMonth, comp),
+          ),
+        );
+
+      const alreadyBilledPersonIds = new Set(
+        existingTxs
+          .filter(
+            (t) =>
+              t.status !== 'cancelled' &&
+              t.personId &&
+              (t.referenceType === 'payroll' || t.referenceType === 'pro_labore'),
+          )
+          .map((t) => Number(t.personId)),
+      );
+
+      const compBr = `${comp.slice(5, 7)}/${comp.slice(0, 4)}`;
+      let createdCount = 0;
+      let skippedCount = 0;
+      let totalLaunched = 0;
+      let totalInssAndCharges = 0;
+
+      for (const p of targets) {
+        if (alreadyBilledPersonIds.has(p.id)) {
+          skippedCount += 1;
+          continue;
+        }
+        const calc = computePersonPayroll(p);
+        if (calc.netAmount <= 0) continue;
+
+        const isSocio = p.personType === 'socio';
+        const dueDate = buildDueDateForCompetence(comp, p.paymentDay);
+
+        await db.insert(financialTransactions).values({
+          tenantId,
+          type: 'payable',
+          category: isSocio ? 'Pró-Labore dos Sócios' : p.contractType === 'PJ' ? 'Prestadores PJ / Terceiros' : 'Folha de Pagamento (Salários)',
+          costCenter: p.department || (isSocio ? 'Diretoria' : 'Operacional'),
+          expenseNature: isSocio ? 'pro_labore' : 'pessoal',
+          description: `${isSocio ? 'Pró-Labore' : 'Pagamento Folha'} — ${p.name} (${compBr})`,
+          amount: calc.netAmount,
+          paidAmount: 0,
+          dueDate,
+          competenceMonth: comp,
+          status: 'pending',
+          paymentMethod: String(paymentMethod || 'PIX'),
+          reconciled: false,
+          documentNumber: `${isSocio ? 'PL' : 'FP'}-${comp.replace('-', '')}-${p.id}`,
+          notes: `Bruto: ${calc.baseAmount.toFixed(2)} | Benefícios: ${calc.benefitsAmount.toFixed(2)} | INSS: ${calc.inssAmount.toFixed(2)} | IRRF: ${calc.irrfAmount.toFixed(2)} | Outros desc.: ${calc.otherDeductions.toFixed(2)}${p.pixKey ? ` | PIX: ${p.pixKey}` : ''}`,
+          referenceType: isSocio ? 'pro_labore' : 'payroll',
+          referenceId: p.id,
+          personId: p.id,
+          bankAccountId: bankAccountId ? Number(bankAccountId) : null,
+        });
+
+        createdCount += 1;
+        totalLaunched = roundMoney(totalLaunched + calc.netAmount);
+        totalInssAndCharges = roundMoney(totalInssAndCharges + calc.inssAmount + calc.irrfAmount + calc.employerCharges);
+      }
+
+      // Optional single consolidated guide for INSS + IRRF + Employer Charges (FGTS/GPS/DARF)
+      if (includeCharges && totalInssAndCharges > 0 && createdCount > 0) {
+        const chargesDue = buildDueDateForCompetence(addMonthsToIsoDate(`${comp}-01`, 1).slice(0, 7), 20);
+        const guideLabel =
+          scope === 'pro_labore'
+            ? `Guia INSS/IRRF Pró-Labore (${compBr})`
+            : scope === 'folha'
+              ? `Encargos & Guias da Folha (FGTS/INSS/IRRF — ${compBr})`
+              : `Guias & Encargos Trabalhistas + Pró-Labore (${compBr})`;
+
+        await db.insert(financialTransactions).values({
+          tenantId,
+          type: 'payable',
+          category: 'Encargos Sociais (FGTS / INSS / IRRF)',
+          costCenter: 'Administrativo',
+          expenseNature: 'pessoal',
+          description: guideLabel,
+          amount: totalInssAndCharges,
+          paidAmount: 0,
+          dueDate: chargesDue,
+          competenceMonth: comp,
+          status: 'pending',
+          paymentMethod: 'Boleto / Guia DARF',
+          reconciled: false,
+          documentNumber: `ENC-${comp.replace('-', '')}`,
+          notes: 'Guia consolidada de retenções (INSS/IRRF) e encargos patronais (FGTS/Provisões) da competência.',
+          referenceType: 'payroll',
+          bankAccountId: bankAccountId ? Number(bankAccountId) : null,
+        });
+      }
+
+      await logAudit(req, 'RUN_PAYROLL', 'financial_transactions', comp, {
+        scope,
+        createdCount,
+        skippedCount,
+        totalLaunched,
+        totalInssAndCharges,
+      });
+
+      res.status(201).json({
+        createdCount,
+        skippedCount,
+        totalLaunched,
+        totalInssAndCharges,
+        message:
+          createdCount > 0
+            ? `${createdCount} lançamento(s) gerado(s) para ${compBr}${skippedCount > 0 ? ` (${skippedCount} já existiam e foram preservados)` : ''}.`
+            : `Todos os cadastros selecionados já possuem lançamento gerado para ${compBr}.`,
+      });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao processar fechamento de folha/pró-labore.');
+    }
+  },
+);
+
+// --- 15D. DISTRIBUIÇÃO DE LUCROS AOS SÓCIOS ---
+erpRouter.post(
+  '/finance/profit-distribution',
+  requireAuth,
+  requireRole(['admin', 'financeiro']),
+  async (req: AuthRequest, res) => {
+    try {
+      const tenantId = req.tenantId!;
+      const { totalAmount, competenceMonth, dueDate, bankAccountId, notes } = req.body;
+      const total = roundMoney(Number(totalAmount || 0));
+      if (total <= 0) {
+        res.status(400).json({ error: 'Informe um valor positivo para distribuição de lucros.' });
+        return;
+      }
+
+      const partners = await db
+        .select()
+        .from(financialPeople)
+        .where(
+          and(
+            eq(financialPeople.tenantId, tenantId),
+            eq(financialPeople.personType, 'socio'),
+            eq(financialPeople.active, true),
+          ),
+        );
+
+      if (partners.length === 0) {
+        res.status(400).json({ error: 'Cadastre pelo menos um sócio ativo antes de distribuir lucros.' });
+        return;
+      }
+
+      const totalEquity = partners.reduce((s, p) => s + Number(p.equityPercent || 0), 0);
+      const comp = String(competenceMonth || new Date().toISOString().slice(0, 7)).slice(0, 7);
+      const due = String(dueDate || new Date().toISOString().slice(0, 10));
+      const compBr = `${comp.slice(5, 7)}/${comp.slice(0, 4)}`;
+
+      let distributed = 0;
+      const created = [];
+      for (let i = 0; i < partners.length; i++) {
+        const p = partners[i];
+        const shareRatio = totalEquity > 0 ? Number(p.equityPercent || 0) / totalEquity : 1 / partners.length;
+        const val =
+          i === partners.length - 1
+            ? roundMoney(total - distributed)
+            : roundMoney(total * shareRatio);
+        if (val <= 0) continue;
+        distributed = roundMoney(distributed + val);
+
+        const [tx] = await db
+          .insert(financialTransactions)
+          .values({
+            tenantId,
+            type: 'payable',
+            category: 'Distribuição de Lucros',
+            costCenter: 'Diretoria',
+            expenseNature: 'distribuicao_lucros',
+            description: `Distribuição de Lucros (${(shareRatio * 100).toFixed(1)}%) — ${p.name} (${compBr})`,
+            amount: val,
+            paidAmount: 0,
+            dueDate: due,
+            competenceMonth: comp,
+            status: 'pending',
+            paymentMethod: 'PIX',
+            reconciled: false,
+            documentNumber: `DL-${comp.replace('-', '')}-${p.id}`,
+            notes: String(notes || `Distribuição proporcional conforme participação societária.${p.pixKey ? ` PIX: ${p.pixKey}` : ''}`),
+            referenceType: 'profit_distribution',
+            referenceId: p.id,
+            personId: p.id,
+            bankAccountId: bankAccountId ? Number(bankAccountId) : null,
+          })
+          .returning();
+        created.push(tx);
+      }
+
+      await logAudit(req, 'PROFIT_DISTRIBUTION', 'financial_transactions', comp, {
+        total,
+        partnersCount: created.length,
+      });
+
+      res.status(201).json({
+        createdCount: created.length,
+        message: `Distribuição de lucros lançada para ${created.length} sócio(s) em Contas a Pagar.`,
+      });
+    } catch (err) {
+      sanitizeError(res, err, 'Erro ao lançar distribuição de lucros.');
     }
   },
 );
@@ -4410,6 +6002,121 @@ erpRouter.post('/store/validate-coupon', optionalAuth, async (req: AuthRequest, 
   }
 });
 
+erpRouter.post('/store/track-order', optionalAuth, async (req: AuthRequest, res) => {
+  try {
+    const tenantId = req.tenantId!;
+    const rawOrderNum = String(req.body?.orderNumber ?? '').trim().toUpperCase();
+    const rawContact = String(req.body?.contact ?? '').trim();
+
+    if (!rawOrderNum || !rawContact) {
+      res.status(400).json({ error: 'Informe o número do pedido e o e-mail ou WhatsApp usado na compra.' });
+      return;
+    }
+
+    const tenantOrders = await db
+      .select()
+      .from(orders)
+      .where(eq(orders.tenantId, tenantId));
+
+    const foundOrder = tenantOrders.find(
+      (o) => String(o.orderNumber || '').trim().toUpperCase() === rawOrderNum,
+    );
+
+    if (!foundOrder) {
+      res.status(404).json({
+        error: 'Pedido não encontrado. Verifique o número do pedido e o e-mail ou WhatsApp informado.',
+      });
+      return;
+    }
+
+    let contactVerified = false;
+    if (rawContact.includes('@')) {
+      contactVerified =
+        rawContact.toLowerCase() === String(foundOrder.customerEmail || '').trim().toLowerCase();
+    } else {
+      const inputDigits = rawContact.replace(/\D/g, '');
+      if (inputDigits.length >= 8) {
+        const inputTail = inputDigits.slice(-8);
+        if (foundOrder.customerId) {
+          const [cust] = await db
+            .select({ phone: customers.phone, whatsapp: customers.whatsapp })
+            .from(customers)
+            .where(and(eq(customers.id, foundOrder.customerId), eq(customers.tenantId, tenantId)))
+            .limit(1);
+          const phoneDigits = String(cust?.phone || '').replace(/\D/g, '');
+          const waDigits = String(cust?.whatsapp || '').replace(/\D/g, '');
+          if (
+            (phoneDigits.length >= 8 && phoneDigits.slice(-8) === inputTail) ||
+            (waDigits.length >= 8 && waDigits.slice(-8) === inputTail)
+          ) {
+            contactVerified = true;
+          }
+        }
+      }
+    }
+
+    if (!contactVerified) {
+      res.status(404).json({
+        error: 'Pedido não encontrado. Verifique o número do pedido e o e-mail ou WhatsApp informado.',
+      });
+      return;
+    }
+
+    const [ordItems, prodOps] = await Promise.all([
+      db
+        .select({
+          productName: orderItems.productName,
+          quantity: orderItems.quantity,
+          customizationJson: orderItems.customizationJson,
+        })
+        .from(orderItems)
+        .where(and(eq(orderItems.orderId, foundOrder.id), eq(orderItems.tenantId, tenantId))),
+      db
+        .select({
+          opNumber: productionOrders.opNumber,
+          productName: productionOrders.productName,
+          stage: productionOrders.stage,
+          deadline: productionOrders.deadline,
+        })
+        .from(productionOrders)
+        .where(and(eq(productionOrders.orderId, foundOrder.id), eq(productionOrders.tenantId, tenantId))),
+    ]);
+
+    const safeItems = ordItems.map((i) => {
+      let selectedVariation = '';
+      try {
+        const parsed = JSON.parse(i.customizationJson || '{}');
+        selectedVariation = String(parsed?.selectedVariation || parsed?.variation || '');
+      } catch {
+        selectedVariation = '';
+      }
+      return {
+        productName: i.productName,
+        quantity: i.quantity,
+        selectedVariation,
+      };
+    });
+
+    res.json({
+      order: {
+        orderNumber: foundOrder.orderNumber,
+        status: foundOrder.status,
+        paymentStatus: foundOrder.paymentStatus,
+        paymentMethod: foundOrder.paymentMethod,
+        createdAt: foundOrder.createdAt,
+        carrier: foundOrder.carrier || '',
+        trackingCode: foundOrder.trackingCode || '',
+        total: Number(foundOrder.total || 0),
+        artApproved: Boolean(foundOrder.artApproved),
+        items: safeItems,
+        productionStages: prodOps,
+      },
+    });
+  } catch (err) {
+    sanitizeError(res, err, 'Não foi possível consultar o pedido no momento.');
+  }
+});
+
 erpRouter.get(
   '/notifications/summary',
   requireAuth,
@@ -4643,6 +6350,8 @@ async function buildFullTenantBackup(tenantId: number) {
     qts,
     msgs,
     prices,
+    bAccounts,
+    fPeople,
   ] = await Promise.all([
     db.select().from(companies).where(eq(companies.id, tenantId)),
     db.select().from(users).where(eq(users.tenantId, tenantId)),
@@ -4658,6 +6367,8 @@ async function buildFullTenantBackup(tenantId: number) {
     db.select().from(quotes).where(eq(quotes.tenantId, tenantId)),
     db.select().from(inboxMessages).where(eq(inboxMessages.tenantId, tenantId)),
     db.select().from(priceTables).where(eq(priceTables.tenantId, tenantId)),
+    db.select().from(bankAccounts).where(eq(bankAccounts.tenantId, tenantId)),
+    db.select().from(financialPeople).where(eq(financialPeople.tenantId, tenantId)),
   ]);
 
   const tenantOrderIds = ords.map((o) => o.id);
@@ -4667,7 +6378,7 @@ async function buildFullTenantBackup(tenantId: number) {
       : [];
 
   return {
-    version: '2.0',
+    version: '2.1',
     exportedAt: new Date().toISOString(),
     tenantId,
     company: comp[0] || null,
@@ -4683,6 +6394,8 @@ async function buildFullTenantBackup(tenantId: number) {
     orderItems: tenantOrderItems,
     productionOrders: prodOrds,
     purchaseOrders: purch,
+    bankAccounts: bAccounts,
+    financialPeople: fPeople,
     financialTransactions: txs,
     inboxMessages: msgs,
   };
@@ -5083,6 +6796,68 @@ async function restoreTenantBackupData(tenantId: number, data: Record<string, an
     }
   }
 
+  if (Array.isArray(data.bankAccounts)) {
+    const existingAccounts = await db
+      .select({ name: bankAccounts.name })
+      .from(bankAccounts)
+      .where(eq(bankAccounts.tenantId, tenantId));
+    const accNameSet = new Set(existingAccounts.map((a) => a.name.toLowerCase()));
+    for (const acc of data.bankAccounts) {
+      if (!acc?.name || accNameSet.has(String(acc.name).toLowerCase())) continue;
+      await db.insert(bankAccounts).values({
+        tenantId,
+        name: String(acc.name),
+        bankName: String(acc.bankName ?? ''),
+        accountType: String(acc.accountType ?? 'corrente'),
+        agency: String(acc.agency ?? ''),
+        accountNumber: String(acc.accountNumber ?? ''),
+        pixKey: String(acc.pixKey ?? ''),
+        initialBalance: Number(acc.initialBalance ?? 0),
+        isDefault: Boolean(acc.isDefault),
+        active: acc.active !== false,
+        notes: String(acc.notes ?? ''),
+      });
+      accNameSet.add(String(acc.name).toLowerCase());
+    }
+  }
+
+  if (Array.isArray(data.financialPeople)) {
+    const existingPeople = await db
+      .select({ name: financialPeople.name, personType: financialPeople.personType })
+      .from(financialPeople)
+      .where(eq(financialPeople.tenantId, tenantId));
+    const peopleSigSet = new Set(existingPeople.map((p) => `${p.personType}|${p.name.toLowerCase()}`));
+    for (const p of data.financialPeople) {
+      const sig = `${String(p?.personType ?? 'funcionario')}|${String(p?.name ?? '').toLowerCase()}`;
+      if (!p?.name || peopleSigSet.has(sig)) continue;
+      await db.insert(financialPeople).values({
+        tenantId,
+        personType: String(p.personType ?? 'funcionario'),
+        name: String(p.name),
+        document: String(p.document ?? ''),
+        roleTitle: String(p.roleTitle ?? ''),
+        department: String(p.department ?? 'Operacional'),
+        contractType: String(p.contractType ?? 'CLT'),
+        email: String(p.email ?? ''),
+        phone: String(p.phone ?? ''),
+        pixKey: String(p.pixKey ?? ''),
+        bankInfo: String(p.bankInfo ?? ''),
+        baseAmount: Number(p.baseAmount ?? 0),
+        benefitsAmount: Number(p.benefitsAmount ?? 0),
+        inssPercent: Number(p.inssPercent ?? 0),
+        irrfAmount: Number(p.irrfAmount ?? 0),
+        otherDeductions: Number(p.otherDeductions ?? 0),
+        employerChargesPercent: Number(p.employerChargesPercent ?? 0),
+        equityPercent: Number(p.equityPercent ?? 0),
+        paymentDay: Number(p.paymentDay ?? 5),
+        admissionDate: String(p.admissionDate ?? ''),
+        active: p.active !== false,
+        notes: String(p.notes ?? ''),
+      });
+      peopleSigSet.add(sig);
+    }
+  }
+
   if (Array.isArray(data.financialTransactions)) {
     const existingTxs = await db
       .select({
@@ -5111,10 +6886,13 @@ async function restoreTenantBackupData(tenantId: number, data: Record<string, an
           amount: Number(tx.amount ?? 0),
           paidAmount: Number(tx.paidAmount ?? 0),
           dueDate: String(tx.dueDate ?? new Date().toISOString().slice(0, 10)),
+          competenceMonth: String(tx.competenceMonth ?? String(tx.dueDate ?? '').slice(0, 7)),
           paidAt: tx.paidAt ? String(tx.paidAt) : null,
           status: String(tx.status ?? 'pending'),
           paymentMethod: String(tx.paymentMethod ?? 'PIX'),
           reconciled: Boolean(tx.reconciled),
+          documentNumber: String(tx.documentNumber ?? ''),
+          notes: String(tx.notes ?? ''),
           referenceType: String(tx.referenceType ?? 'manual'),
           referenceId: tx.referenceId ? Number(tx.referenceId) : null,
           customerId: tx.customerId ? (customerIdMap.get(Number(tx.customerId)) ?? null) : null,

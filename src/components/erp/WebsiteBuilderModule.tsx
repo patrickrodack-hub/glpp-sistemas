@@ -63,8 +63,8 @@ function createEmptySlide(index: number): HeroSlideConfig {
   return {
     id: `slide-${Date.now().toString(36)}-${index}`,
     eyebrow: 'Campanha Especial',
-    headline: 'NOVIDADE',
-    subheadline: 'DESTAQUE DA SUA MARCA',
+    headline: 'Novidade da Marca',
+    subheadline: 'Destaques da coleção atual',
     description: 'Descreva aqui sua oferta, lançamento ou serviço personalizado para atrair clientes.',
     imageUrl: DEFAULT_HERO_SLIDES[0].imageUrl,
     theme: 'dark-studio',
@@ -302,7 +302,7 @@ export const WebsiteBuilderModule: React.FC<WebsiteBuilderModuleProps> = ({
         ) : (
           <StorefrontHeroSlider
             websiteConfig={config}
-            brandPrimary={company?.primaryColor || '#E74C3C'}
+            brandPrimary={company?.primaryColor || '#7C3AED'}
             compactPreview
             onSlideAction={() => {}}
           />
@@ -921,7 +921,7 @@ export const WebsiteBuilderModule: React.FC<WebsiteBuilderModuleProps> = ({
                 <button
                   type="button"
                   onClick={handleAddCoupon}
-                  className="inline-flex items-center justify-center gap-1 rounded-xl bg-slate-900 hover:bg-slate-800 px-3 py-2 text-xs font-semibold text-white cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1 rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-3 py-2 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer"
                 >
                   <Plus className="w-3.5 h-3.5" /> Adicionar
                 </button>

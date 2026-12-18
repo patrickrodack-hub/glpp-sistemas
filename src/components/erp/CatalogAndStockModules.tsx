@@ -237,8 +237,10 @@ export const ProductsAndKitsModule: React.FC<ModuleProps> = ({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-zinc-900">Produtos, Serviços & Kits</h1>
-          <p className="text-sm text-zinc-500">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+            Produtos, Serviços & Kits
+          </h1>
+          <p className="text-sm text-slate-500 mt-0.5">
             Cadastro único: alterações de preço, imagem e estoque refletem automaticamente na Loja Virtual.
           </p>
         </div>
@@ -263,7 +265,7 @@ export const ProductsAndKitsModule: React.FC<ModuleProps> = ({
                 })),
               )
             }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer whitespace-nowrap disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/85 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-white shadow-xs transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
             Exportar Excel
@@ -271,7 +273,7 @@ export const ProductsAndKitsModule: React.FC<ModuleProps> = ({
           <button
             type="button"
             onClick={openNew}
-            className="inline-flex items-center gap-2 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-2 rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer whitespace-nowrap"
           >
             <PackagePlus className="w-4 h-4" />
             Novo Produto / Kit
@@ -280,7 +282,7 @@ export const ProductsAndKitsModule: React.FC<ModuleProps> = ({
       </div>
 
       {msg && (
-        <div className="rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-xs font-medium text-zinc-800">
+        <div className="rounded-xl border border-slate-200/80 bg-white/90 px-4 py-2.5 text-xs font-medium text-slate-800 shadow-xs">
           {msg}
         </div>
       )}
@@ -288,16 +290,16 @@ export const ProductsAndKitsModule: React.FC<ModuleProps> = ({
       {showForm && (
         <form
           onSubmit={handleSave}
-          className="rounded-xl border border-zinc-200 bg-white p-6 space-y-5"
+          className="rounded-2xl erp-glass-card p-6 space-y-5"
         >
-          <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
-            <h2 className="text-base font-semibold text-zinc-900">
+          <div className="flex items-center justify-between border-b border-slate-200/70 pb-3">
+            <h2 className="font-display text-base font-bold text-slate-900">
               {editingId ? 'Editar Produto' : 'Cadastrar Novo Produto / Kit'}
             </h2>
             <button
               type="button"
               onClick={() => setShowForm(false)}
-              className="text-xs text-zinc-500 hover:text-zinc-900 cursor-pointer"
+              className="rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
             >
               Cancelar
             </button>
@@ -661,7 +663,7 @@ export const ProductsAndKitsModule: React.FC<ModuleProps> = ({
             <button
               type="submit"
               disabled={saving}
-              className="inline-flex items-center gap-2 rounded-lg bg-zinc-900 px-5 py-2 text-xs font-medium text-white hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-2 rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-5 py-2 text-xs font-semibold text-white shadow-xs transition-colors disabled:opacity-50 cursor-pointer"
             >
               <Save className="w-4 h-4" />
               {saving ? 'Salvando...' : 'Salvar Produto'}
@@ -671,24 +673,24 @@ export const ProductsAndKitsModule: React.FC<ModuleProps> = ({
       )}
 
       {/* Search & Table */}
-      <div className="rounded-xl border border-zinc-200 bg-white overflow-hidden">
-        <div className="p-4 border-b border-zinc-100 flex items-center justify-between gap-4">
+      <div className="rounded-2xl erp-glass-card overflow-hidden">
+        <div className="p-4 border-b border-slate-200/70 flex items-center justify-between gap-4">
           <div className="relative flex-1 max-w-sm">
-            <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Buscar por nome ou SKU..."
-              className="w-full rounded-lg border border-zinc-200 pl-9 pr-3 py-1.5 text-sm"
+              className="w-full rounded-xl border border-slate-200/90 bg-white/90 pl-9 pr-3 py-1.5 text-sm text-slate-900 focus:border-[var(--theme-accent)] focus:outline-none"
             />
           </div>
-          <span className="text-xs text-zinc-500 tabular-nums">{filtered.length} produtos cadastrados</span>
+          <span className="text-xs font-medium text-slate-500 tabular-nums">{filtered.length} produtos cadastrados</span>
         </div>
 
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-zinc-100 text-[11px] font-semibold text-zinc-500 uppercase tracking-wider">
+              <tr className="border-b border-slate-200/70 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
                 <th className="py-3 px-4">Produto / SKU</th>
                 <th className="py-3 px-4">Tipo</th>
                 <th className="py-3 px-4 text-right">Custo</th>
@@ -698,31 +700,31 @@ export const ProductsAndKitsModule: React.FC<ModuleProps> = ({
                 <th className="py-3 px-4 text-right">Ações</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-100 text-sm">
+            <tbody className="divide-y divide-slate-200/60 text-sm">
               {filtered.map((p) => (
-                <tr key={p.id} className="hover:bg-zinc-50/70">
+                <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
                   <td className="py-3 px-4">
                     <div className="flex items-center gap-3">
                       <ImageWithFallback
                         src={p.imageUrl}
                         alt={p.name}
-                        className="w-11 h-11 rounded-lg object-cover shrink-0 border border-zinc-200"
+                        className="w-11 h-11 rounded-xl object-cover shrink-0 border border-slate-200/80"
                       />
                       <div className="min-w-0">
-                        <p className="font-medium text-zinc-900 truncate max-w-xs">{p.name}</p>
-                        <p className="text-xs text-zinc-500 font-mono-num">
+                        <p className="font-medium text-slate-900 truncate max-w-xs">{p.name}</p>
+                        <p className="text-xs text-slate-500 font-mono-num">
                           {p.sku} · {p.productionDays}d prod. {p.isDemo ? '· Exemplo' : ''}
                         </p>
                       </div>
                     </div>
                   </td>
-                  <td className="py-3 px-4 text-xs text-zinc-600">
+                  <td className="py-3 px-4 text-xs text-slate-600">
                     {PRODUCT_TYPE_LABELS[p.productType] || p.productType}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono-num text-zinc-600">
+                  <td className="py-3 px-4 text-right font-mono-num text-slate-600">
                     {formatCurrency(p.cost, company?.currency)}
                   </td>
-                  <td className="py-3 px-4 text-right font-mono-num font-semibold text-zinc-900">
+                  <td className="py-3 px-4 text-right font-mono-num font-semibold text-slate-900">
                     {formatCurrency(p.promoPrice ?? p.salePrice, company?.currency)}
                   </td>
                   <td className="py-3 px-4 text-right font-mono-num text-emerald-700 font-medium">
@@ -730,9 +732,9 @@ export const ProductsAndKitsModule: React.FC<ModuleProps> = ({
                   </td>
                   <td className="py-3 px-4 text-right font-mono-num">
                     {p.productType === 'digital' ? (
-                      <span className="text-xs text-zinc-500">Ilimitado</span>
+                      <span className="text-xs text-slate-500">Ilimitado</span>
                     ) : (
-                      <span className={p.stockQty <= p.minStock ? 'text-amber-700 font-semibold' : 'text-zinc-900'}>
+                      <span className={p.stockQty <= p.minStock ? 'text-amber-700 font-semibold' : 'text-slate-900'}>
                         {p.stockQty - p.reservedQty} disp.
                       </span>
                     )}
@@ -741,8 +743,9 @@ export const ProductsAndKitsModule: React.FC<ModuleProps> = ({
                     <button
                       type="button"
                       onClick={() => openEdit(p)}
-                      className="text-xs font-medium text-zinc-700 hover:text-zinc-900 underline underline-offset-4 cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
                     >
+                      <Pencil className="w-3 h-3" />
                       Editar
                     </button>
                   </td>
@@ -870,8 +873,10 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-zinc-900">Matérias-Primas & Estoque</h1>
-          <p className="text-sm text-zinc-500">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+            Matérias-Primas & Estoque
+          </h1>
+          <p className="text-sm text-slate-500 mt-0.5">
             Controle de insumos gráficos, custo médio ponderado, alertas de estoque mínimo e histórico de movimentações.
           </p>
         </div>
@@ -896,7 +901,7 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
                 })),
               )
             }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer whitespace-nowrap disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/85 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-white shadow-xs transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
             Exportar Excel
@@ -904,7 +909,7 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
           <button
             type="button"
             onClick={() => setShowMove(!showMove)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/85 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-white shadow-xs transition-colors cursor-pointer whitespace-nowrap"
           >
             <Layers className="w-4 h-4" />
             Movimentar Estoque
@@ -912,7 +917,7 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
           <button
             type="button"
             onClick={openNewMaterial}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-3.5 py-2 text-xs font-medium text-white hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer whitespace-nowrap"
           >
             <Plus className="w-4 h-4" />
             Nova Matéria-Prima
@@ -921,12 +926,12 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
       </div>
 
       {/* Sub-navigation tabs */}
-      <div className="inline-flex items-center p-1 bg-zinc-100 rounded-lg border border-zinc-200/80">
+      <div className="inline-flex items-center p-1 bg-slate-900/6 rounded-xl">
         <button
           type="button"
           onClick={() => setSubTab('materials')}
-          className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-            subTab === 'materials' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
+          className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+            subTab === 'materials' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
           }`}
         >
           Matérias-Primas ({rawMaterials.length})
@@ -934,8 +939,8 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
         <button
           type="button"
           onClick={() => setSubTab('movements')}
-          className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-            subTab === 'movements' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
+          className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+            subTab === 'movements' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
           }`}
         >
           Histórico de Movimentações ({movements.length})
@@ -943,9 +948,9 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
       </div>
 
       {showNewMat && (
-        <form onSubmit={saveMaterial} className="rounded-xl border border-zinc-200 bg-white p-5 grid grid-cols-1 md:grid-cols-4 gap-3">
-          <div className="md:col-span-4 flex items-center justify-between border-b border-zinc-100 pb-2">
-            <h2 className="text-sm font-semibold text-zinc-900">
+        <form onSubmit={saveMaterial} className="rounded-2xl erp-glass-card p-5 grid grid-cols-1 md:grid-cols-4 gap-3">
+          <div className="md:col-span-4 flex items-center justify-between border-b border-slate-200/70 pb-2">
+            <h2 className="font-display text-sm font-bold text-slate-900">
               {editingMatId ? 'Editar Matéria-Prima' : 'Cadastrar Nova Matéria-Prima'}
             </h2>
             <button
@@ -954,7 +959,7 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
                 setShowNewMat(false);
                 setEditingMatId(null);
               }}
-              className="text-xs text-zinc-500 hover:text-zinc-900 cursor-pointer"
+              className="rounded-lg px-2.5 py-1 text-xs font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
             >
               Fechar
             </button>
@@ -1049,7 +1054,7 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
             >
               Cancelar
             </button>
-            <button type="submit" className="rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white cursor-pointer">
+            <button type="submit" className="rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer">
               {editingMatId ? 'Atualizar Matéria-Prima' : 'Salvar Matéria-Prima'}
             </button>
           </div>
@@ -1057,7 +1062,7 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
       )}
 
       {showMove && (
-        <form onSubmit={createMovement} className="rounded-xl border border-zinc-200 bg-white p-5 grid grid-cols-1 md:grid-cols-5 gap-3">
+        <form onSubmit={createMovement} className="rounded-2xl erp-glass-card p-5 grid grid-cols-1 md:grid-cols-5 gap-3">
           <select
             value={moveForm.itemType}
             onChange={(e) => setMoveForm({ ...moveForm, itemType: e.target.value, itemId: '' })}
@@ -1117,17 +1122,17 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
             onChange={(e) => setMoveForm({ ...moveForm, notes: e.target.value })}
             className="md:col-span-3 rounded-lg border border-zinc-300 px-3 py-2 text-sm"
           />
-          <button type="submit" className="rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white cursor-pointer">
+          <button type="submit" className="rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer">
             Confirmar Movimentação
           </button>
         </form>
       )}
 
       {subTab === 'materials' ? (
-        <div className="rounded-xl border border-zinc-200 bg-white overflow-x-auto">
+        <div className="rounded-2xl erp-glass-card overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-zinc-100 text-[11px] font-semibold text-zinc-500 uppercase">
+              <tr className="border-b border-slate-200/70 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
                 <th className="py-3 px-4">Código / Descrição</th>
                 <th className="py-3 px-4">Categoria · Local</th>
                 <th className="py-3 px-4 text-right">Disponível</th>
@@ -1137,36 +1142,36 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
                 <th className="py-3 px-4 text-right">Ações</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-100 text-sm">
+            <tbody className="divide-y divide-slate-200/60 text-sm">
               {rawMaterials.map((rm) => {
                 const low = rm.quantity <= rm.minStock;
                 return (
-                  <tr key={rm.id} className="hover:bg-zinc-50/70">
+                  <tr key={rm.id} className="hover:bg-slate-50/70 transition-colors">
                     <td className="py-3 px-4">
                       <div className="flex items-center gap-2.5">
                         {rm.imageUrl && (
                           <ImageWithFallback
                             src={rm.imageUrl}
                             alt={rm.description}
-                            className="w-9 h-9 rounded-lg object-cover border border-zinc-200 shrink-0"
+                            className="w-9 h-9 rounded-lg object-cover border border-slate-200/80 shrink-0"
                           />
                         )}
                         <div>
-                          <p className="font-medium text-zinc-900">{rm.description}</p>
-                          <p className="text-xs text-zinc-500 font-mono-num">{rm.code}</p>
+                          <p className="font-medium text-slate-900">{rm.description}</p>
+                          <p className="text-xs text-slate-500 font-mono-num">{rm.code}</p>
                         </div>
                       </div>
                     </td>
-                    <td className="py-3 px-4 text-xs text-zinc-600">
+                    <td className="py-3 px-4 text-xs text-slate-600">
                       {rm.category} · {rm.location}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono-num font-semibold text-zinc-900">
+                    <td className="py-3 px-4 text-right font-mono-num font-semibold text-slate-900">
                       {rm.quantity} {rm.unit}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono-num text-xs text-zinc-500">
+                    <td className="py-3 px-4 text-right font-mono-num text-xs text-slate-500">
                       {rm.minStock} / {rm.maxStock}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono-num text-zinc-800">
+                    <td className="py-3 px-4 text-right font-mono-num text-slate-800">
                       {formatCurrency(rm.avgCost, company?.currency)}
                     </td>
                     <td className="py-3 px-4 text-right text-xs font-medium">
@@ -1180,7 +1185,7 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
                       <button
                         type="button"
                         onClick={() => openEditMaterial(rm)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 hover:text-zinc-900 underline underline-offset-4 cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
                       >
                         <Pencil className="w-3 h-3" />
                         Editar
@@ -1193,10 +1198,10 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
           </table>
         </div>
       ) : (
-        <div className="rounded-xl border border-zinc-200 bg-white overflow-x-auto">
+        <div className="rounded-2xl erp-glass-card overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-zinc-100 text-[11px] font-semibold text-zinc-500 uppercase">
+              <tr className="border-b border-slate-200/70 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
                 <th className="py-3 px-4">Data</th>
                 <th className="py-3 px-4">Item</th>
                 <th className="py-3 px-4">Movimento</th>
@@ -1204,11 +1209,11 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
                 <th className="py-3 px-4">Origem / Observação</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-100 text-sm">
+            <tbody className="divide-y divide-slate-200/60 text-sm">
               {movements.map((m) => (
-                <tr key={m.id}>
-                  <td className="py-3 px-4 text-xs text-zinc-500 font-mono-num">{formatDate(m.createdAt)}</td>
-                  <td className="py-3 px-4 font-medium text-zinc-900">{m.itemName}</td>
+                <tr key={m.id} className="hover:bg-slate-50/70 transition-colors">
+                  <td className="py-3 px-4 text-xs text-slate-500 font-mono-num">{formatDate(m.createdAt)}</td>
+                  <td className="py-3 px-4 font-medium text-slate-900">{m.itemName}</td>
                   <td className="py-3 px-4 text-xs">
                     <span className="inline-flex items-center gap-1.5 font-medium">
                       {m.movementType === 'in' ? (
@@ -1220,7 +1225,7 @@ export const RawMaterialsAndStockModule: React.FC<{ company: Company | null; ten
                     </span>
                   </td>
                   <td className="py-3 px-4 text-right font-mono-num font-semibold">{m.quantity}</td>
-                  <td className="py-3 px-4 text-xs text-zinc-600">
+                  <td className="py-3 px-4 text-xs text-slate-600">
                     {m.notes || m.referenceType} · {m.createdBy}
                   </td>
                 </tr>
@@ -1296,17 +1301,19 @@ export const PricingModule: React.FC<{ company: Company | null; tenantId: number
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-zinc-900">Formação de Preços & Tabelas Comerciais</h1>
-        <p className="text-sm text-zinc-500">
+        <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+          Formação de Preços & Tabelas Comerciais
+        </h1>
+        <p className="text-sm text-slate-500 mt-0.5">
           Simulador técnico com diferenciação explícita entre Margem de Lucro sobre a Venda e Markup (acréscimo sobre o custo).
         </p>
       </div>
 
       {/* Interactive Simulator */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-7 rounded-xl border border-zinc-200 bg-white p-6 space-y-4">
-          <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900">
-            <Calculator className="w-4 h-4" />
+        <div className="lg:col-span-7 rounded-2xl erp-glass-card p-6 space-y-4">
+          <div className="flex items-center gap-2 font-display text-sm font-bold text-slate-900">
+            <Calculator className="w-4 h-4 text-[var(--theme-accent)]" />
             Simulador de Custos e Precificação
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -1372,25 +1379,25 @@ export const PricingModule: React.FC<{ company: Company | null; tenantId: number
         </div>
 
         {/* Comparison Results */}
-        <div className="lg:col-span-5 rounded-xl border border-zinc-200 bg-white p-6 flex flex-col justify-between space-y-4">
+        <div className="lg:col-span-5 rounded-2xl erp-glass-card p-6 flex flex-col justify-between space-y-4">
           <div>
-            <p className="text-xs font-medium text-zinc-500">Custo Total Consolidado</p>
-            <p className="text-2xl font-bold text-zinc-900 font-mono-num">
+            <p className="text-xs font-medium text-slate-500">Custo Total Consolidado</p>
+            <p className="text-2xl font-bold text-slate-900 font-mono-num">
               {formatCurrency(totalCost, company?.currency)}
             </p>
           </div>
 
-          <div className="divide-y divide-zinc-100 border-t border-zinc-100">
+          <div className="divide-y divide-slate-200/60 border-t border-slate-200/60">
             <div className="py-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-zinc-900">
+                <span className="text-xs font-semibold text-slate-900">
                   Método 1: Margem sobre a Venda ({sim.targetMarginPct}%)
                 </span>
-                <span className="text-lg font-bold font-mono-num text-zinc-900">
+                <span className="text-lg font-bold font-mono-num text-slate-900">
                   {formatCurrency(priceByMargin, company?.currency)}
                 </span>
               </div>
-              <p className="text-xs text-zinc-500 mt-1 tabular-nums">
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
                 Equivale a Markup de {formatPercent(resultingMarkupFromMargin)} · Após {sim.discountPct}% desc.:{' '}
                 <strong>{formatCurrency(discountedMarginPrice, company?.currency)}</strong>
               </p>
@@ -1398,14 +1405,14 @@ export const PricingModule: React.FC<{ company: Company | null; tenantId: number
 
             <div className="py-3">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-zinc-900">
+                <span className="text-xs font-semibold text-slate-900">
                   Método 2: Markup sobre o Custo ({sim.targetMarkupPct}%)
                 </span>
-                <span className="text-lg font-bold font-mono-num text-zinc-900">
+                <span className="text-lg font-bold font-mono-num text-slate-900">
                   {formatCurrency(priceByMarkup, company?.currency)}
                 </span>
               </div>
-              <p className="text-xs text-zinc-500 mt-1 tabular-nums">
+              <p className="text-xs text-slate-500 mt-1 tabular-nums">
                 Gera Margem Líquida real de{' '}
                 <strong className={resultingMarginFromMarkup < 20 ? 'text-amber-700' : 'text-emerald-700'}>
                   {formatPercent(resultingMarginFromMarkup)}
@@ -1418,8 +1425,8 @@ export const PricingModule: React.FC<{ company: Company | null; tenantId: number
       </div>
 
       {/* Commercial Price Tables */}
-      <div className="rounded-xl border border-zinc-200 bg-white p-6 space-y-4">
-        <h2 className="text-sm font-semibold text-zinc-900">Tabelas de Preços Comerciais</h2>
+      <div className="rounded-2xl erp-glass-card p-6 space-y-4">
+        <h2 className="font-display text-sm font-bold text-slate-900">Tabelas de Preços Comerciais</h2>
         <form onSubmit={handleAddTable} className="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
           <input
             required
@@ -1457,7 +1464,7 @@ export const PricingModule: React.FC<{ company: Company | null; tenantId: number
           />
           <button
             type="submit"
-            className="rounded-lg bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-zinc-800 cursor-pointer"
+            className="rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer"
           >
             + Criar Tabela
           </button>
@@ -1466,7 +1473,7 @@ export const PricingModule: React.FC<{ company: Company | null; tenantId: number
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
-              <tr className="border-b border-zinc-100 text-[11px] font-semibold text-zinc-500 uppercase">
+              <tr className="border-b border-slate-200/70 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
                 <th className="py-2.5 px-3">Tabela</th>
                 <th className="py-2.5 px-3">Segmento</th>
                 <th className="py-2.5 px-3">Regra</th>
@@ -1475,24 +1482,24 @@ export const PricingModule: React.FC<{ company: Company | null; tenantId: number
                 <th className="py-2.5 px-3 text-right">Preço Simulado</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-zinc-100 text-sm">
+            <tbody className="divide-y divide-slate-200/60 text-sm">
               {tables.map((t) => {
                 const simPrice =
                   t.pricingMode === 'margin'
                     ? calculatePriceByMargin(totalCost, t.percentValue, sim.taxPct)
                     : calculatePriceByMarkup(totalCost, t.percentValue);
                 return (
-                  <tr key={t.id}>
-                    <td className="py-2.5 px-3 font-medium text-zinc-900">{t.name}</td>
-                    <td className="py-2.5 px-3 text-xs text-zinc-600 capitalize">{t.tableType}</td>
-                    <td className="py-2.5 px-3 text-xs text-zinc-700 font-mono-num">
+                  <tr key={t.id} className="hover:bg-slate-50/70 transition-colors">
+                    <td className="py-2.5 px-3 font-medium text-slate-900">{t.name}</td>
+                    <td className="py-2.5 px-3 text-xs text-slate-600 capitalize">{t.tableType}</td>
+                    <td className="py-2.5 px-3 text-xs text-slate-700 font-mono-num">
                       {t.pricingMode === 'margin' ? 'Margem' : 'Markup'} {t.percentValue}% · Desc. {t.discountPercent}%
                     </td>
                     <td className="py-2.5 px-3 text-right font-mono-num text-xs">{t.minQuantity} un</td>
                     <td className="py-2.5 px-3 text-right font-mono-num text-xs">
                       Até {t.requiresApprovalAboveDiscount}%
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-zinc-900">
+                    <td className="py-2.5 px-3 text-right font-mono-num font-semibold text-slate-900">
                       {formatCurrency(simPrice, company?.currency)}
                     </td>
                   </tr>

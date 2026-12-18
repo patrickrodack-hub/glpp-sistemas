@@ -120,32 +120,32 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-      <div className="fixed inset-0 bg-black/50 backdrop-blur-[2px]" onClick={handleClose} />
-      <div className="relative z-10 w-full max-w-md rounded-2xl bg-white border border-zinc-200 shadow-2xl overflow-hidden">
+      <div className="fixed inset-0 bg-slate-950/60 backdrop-blur-xs" onClick={handleClose} />
+      <div className="relative z-10 w-full max-w-md rounded-2xl bg-white dark:bg-[#162033] border border-slate-200 dark:border-slate-700/90 shadow-2xl overflow-hidden animate-store-modal">
         {/* Header */}
-        <div className="px-6 py-5 border-b border-zinc-100 flex items-start justify-between gap-4 bg-[#FAF9F7]">
+        <div className="px-6 py-5 border-b border-slate-100 dark:border-slate-800 flex items-start justify-between gap-4 bg-slate-50/80 dark:bg-slate-900/70">
           <div className="flex items-start gap-3">
             {logoUrl ? (
-              <div className="w-10 h-10 rounded-xl bg-white border border-zinc-200 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+              <div className="w-10 h-10 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-1 flex items-center justify-center shrink-0 overflow-hidden">
                 <img src={logoUrl} alt={companyName || 'Logo'} className="max-w-full max-h-full object-contain" />
               </div>
             ) : (
               <div
-                className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0"
-                style={{ backgroundColor: mode === 'admin' ? '#111317' : brandPrimary }}
+                className="w-10 h-10 rounded-xl flex items-center justify-center text-white shrink-0 shadow-xs"
+                style={{ backgroundColor: brandPrimary || 'var(--theme-accent)' }}
               >
                 {mode === 'admin' ? <ShieldCheck className="w-5 h-5" /> : <User className="w-5 h-5" />}
               </div>
             )}
             <div>
-              <h2 className="font-display text-lg font-bold text-zinc-900">
+              <h2 className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100">
                 {mode === 'admin'
                   ? 'Módulo Administrativo (ERP)'
                   : companyName
                     ? `Acesso do Cliente · ${companyName}`
                     : 'Acesso do Cliente'}
               </h2>
-              <p className="text-xs text-zinc-500 mt-0.5">
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {mode === 'admin'
                   ? 'Informe seu usuário e senha corporativos para gerenciar a empresa.'
                   : 'Entre com usuário e senha ou crie sua conta sem precisar de e-mail.'}
@@ -155,7 +155,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           <button
             type="button"
             onClick={handleClose}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-800 hover:bg-zinc-200/60 cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-200/70 dark:hover:bg-slate-800 transition-colors cursor-pointer"
             aria-label="Fechar janela de login"
           >
             <X className="w-4 h-4" />
@@ -164,7 +164,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
 
         <div className="p-6 space-y-5">
           {mode === 'customer' && (
-            <div className="grid grid-cols-2 p-1 rounded-xl bg-zinc-100 border border-zinc-200/80">
+            <div className="grid grid-cols-2 p-1 rounded-xl bg-slate-100 dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800">
               <button
                 type="button"
                 onClick={() => {
@@ -173,7 +173,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   clearCredentialFields();
                 }}
                 className={`py-2 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
-                  tab === 'login' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
+                  tab === 'login'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 Já tenho conta
@@ -186,7 +188,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({
                   clearCredentialFields();
                 }}
                 className={`py-2 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
-                  tab === 'register' ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
+                  tab === 'register'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
                 Criar nova conta
@@ -195,7 +199,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
           )}
 
           {error && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+            <div className="rounded-xl border border-red-200 dark:border-rose-800/70 bg-red-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs text-red-700 dark:text-rose-300">
               {error}
             </div>
           )}
@@ -264,8 +268,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({
               <button
                 type="submit"
                 disabled={submitting}
-                className="w-full rounded-xl py-3 text-xs font-semibold text-white hover:opacity-95 transition-opacity cursor-pointer disabled:opacity-50"
-                style={{ backgroundColor: mode === 'admin' ? '#111317' : brandPrimary }}
+                className="w-full rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] py-3 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer disabled:opacity-50"
               >
                 {submitting
                   ? 'Validando acesso...'

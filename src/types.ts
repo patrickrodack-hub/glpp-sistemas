@@ -160,16 +160,51 @@ export interface Supplier {
   legalName: string;
   tradeName: string;
   cnpj: string;
+  stateRegistration?: string;
+  category?: string;
   address: string;
+  cep?: string;
+  city?: string;
+  state?: string;
   phone: string;
   whatsapp: string;
   email: string;
+  website?: string;
   commercialContact: string;
+  financialContact?: string;
   suppliedProductsText: string;
+  defaultPaymentMethod?: string;
   paymentTerms: string;
+  freightPolicy?: 'CIF' | 'FOB' | 'RETIRA' | string;
+  minOrderValue?: number;
   leadTimeDays: number;
+  pixKey?: string;
+  bankInfo?: string;
+  rating?: number;
+  status?: 'active' | 'inactive' | 'homologation' | string;
   notes: string;
   isDemo: boolean;
+  // Computed analytics returned by GET /api/suppliers
+  totalOrdersCount?: number;
+  totalPurchasedAmount?: number;
+  lastPurchaseDate?: string | null;
+}
+
+export interface SupplierItemHistory {
+  key: string;
+  rawMaterialId: number | null;
+  productId: number | null;
+  sku: string;
+  description: string;
+  unit: string;
+  lastUnitCost: number;
+  avgUnitCost: number;
+  lastQuantity: number;
+  timesPurchased: number;
+  lastPurchaseDate: string | null;
+  lastPoNumber: string | null;
+  currentStock: number | null;
+  source: 'history' | 'raw_material';
 }
 
 export interface RawMaterial {
@@ -275,6 +310,18 @@ export interface Order {
   items?: OrderItem[];
 }
 
+export interface PurchaseOrderItem {
+  rawMaterialId?: number | null;
+  productId?: number | null;
+  sku?: string;
+  description: string;
+  unit?: string;
+  quantity: number;
+  unitCost: number;
+  discount?: number;
+  total: number;
+}
+
 export interface PurchaseOrder {
   id: number;
   poNumber: string;
@@ -284,14 +331,37 @@ export interface PurchaseOrder {
   itemsJson: string;
   supplierQuotesJson: string;
   subtotal: number;
+  discount?: number;
+  taxAmount?: number;
   freight: number;
+  freightType?: 'CIF' | 'FOB' | 'RETIRA' | string;
+  carrier?: string;
   total: number;
+  paymentMethod?: string;
   paymentTerms: string;
+  installments?: number;
+  firstDueDate?: string;
+  buyerName?: string;
+  costCenter?: string;
+  deliveryAddress?: string;
   expectedDate: string;
+  invoiceNumber?: string;
+  deliveredConfirmed?: boolean;
+  deliveredBy?: string;
+  deliveryNotes?: string;
   receivedAt: string | null;
+  financialGenerated?: boolean;
+  financialGeneratedAt?: string | null;
+  bankAccountId?: number | null;
   notes: string;
   isDemo: boolean;
   createdAt: string;
+  // Optional enriched fields from GET /api/purchases
+  supplierWhatsapp?: string;
+  supplierEmail?: string;
+  supplierCnpj?: string;
+  linkedFinancialCount?: number;
+  linkedFinancialPaidCount?: number;
 }
 
 export interface ProductionOrder {
@@ -312,6 +382,52 @@ export interface ProductionOrder {
   createdAt: string;
 }
 
+export interface BankAccount {
+  id: number;
+  tenantId: number;
+  name: string;
+  bankName: string;
+  accountType: 'corrente' | 'poupanca' | 'caixa' | 'investimento' | 'cartao';
+  agency: string;
+  accountNumber: string;
+  pixKey: string;
+  initialBalance: number;
+  isDefault: boolean;
+  active: boolean;
+  notes: string;
+  currentBalance?: number;
+  totalIn?: number;
+  totalOut?: number;
+  pendingIn?: number;
+  pendingOut?: number;
+}
+
+export interface FinancialPerson {
+  id: number;
+  tenantId: number;
+  personType: 'socio' | 'funcionario' | 'prestador';
+  name: string;
+  document: string;
+  roleTitle: string;
+  department: string;
+  contractType: 'PRO_LABORE' | 'CLT' | 'PJ' | 'ESTAGIO' | 'FREELANCER';
+  email: string;
+  phone: string;
+  pixKey: string;
+  bankInfo: string;
+  baseAmount: number;
+  benefitsAmount: number;
+  inssPercent: number;
+  irrfAmount: number;
+  otherDeductions: number;
+  employerChargesPercent: number;
+  equityPercent: number;
+  paymentDay: number;
+  admissionDate: string;
+  active: boolean;
+  notes: string;
+}
+
 export interface FinancialTransaction {
   id: number;
   type: 'receivable' | 'payable';
@@ -321,7 +437,10 @@ export interface FinancialTransaction {
   description: string;
   amount: number;
   paidAmount: number;
+  interestAmount?: number;
+  discountAmount?: number;
   dueDate: string;
+  competenceMonth?: string;
   paidAt: string | null;
   status: string;
   computedStatus?: string;
@@ -329,9 +448,77 @@ export interface FinancialTransaction {
   installmentNumber: number;
   totalInstallments: number;
   reconciled: boolean;
+  documentNumber?: string;
+  recurrenceGroup?: string;
+  notes?: string;
   referenceType: string;
   referenceId: number | null;
+  bankAccountId?: number | null;
+  personId?: number | null;
   isDemo: boolean;
+}
+
+export interface DreLine {
+  code: string;
+  label: string;
+  amount: number;
+  verticalPercent: number;
+  kind: 'revenue' | 'deduction' | 'subtotal' | 'expense' | 'result';
+}
+
+export interface DreReport {
+  regime: 'competencia' | 'caixa';
+  periodLabel: string;
+  grossRevenue: number;
+  taxesAndDeductions: number;
+  netRevenue: number;
+  directCosts: number;
+  grossProfit: number;
+  grossMarginPercent: number;
+  payrollExpenses: number;
+  proLaboreExpenses: number;
+  operationalExpenses: number;
+  ebitda: number;
+  ebitdaMarginPercent: number;
+  financialResult: number;
+  netProfit: number;
+  netMarginPercent: number;
+  profitDistribution: number;
+  retainedProfit: number;
+  fixedCostsTotal: number;
+  variableCostsTotal: number;
+  contributionMarginPercent: number;
+  breakEvenRevenue: number;
+  lines: DreLine[];
+}
+
+export interface CashFlowSeriesPoint {
+  month: string;
+  label: string;
+  inflow: number;
+  outflow: number;
+  net: number;
+  accumulated: number;
+}
+
+export interface FinanceSummary {
+  totalReceived: number;
+  totalPaid: number;
+  balance: number;
+  bankAccountsBalance: number;
+  pendingReceivable: number;
+  pendingPayable: number;
+  projectedBalance: number;
+  overdueReceivable: number;
+  overduePayable: number;
+  delinquencyRate: number;
+  projected30d: number;
+  projected60d: number;
+  projected90d: number;
+  monthlyPayrollCommitment: number;
+  monthlyProLaboreCommitment: number;
+  monthlyEmployerCharges: number;
+  unreconciledCount: number;
 }
 
 export interface BudgetComparisonRow {

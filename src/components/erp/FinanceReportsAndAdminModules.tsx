@@ -16,13 +16,16 @@ import {
   Copy,
   FileDown,
   FileSpreadsheet,
+  MessageCircle,
   Plus,
   QrCode,
   ReceiptText,
   Save,
+  Search,
   Share2,
   ShieldCheck,
   Trash2,
+  X,
 } from 'lucide-react';
 import { buildTenantUrl } from '../../lib/api.ts';
 import { authFetch } from '../../lib/firebase.ts';
@@ -37,6 +40,7 @@ import {
 import { getCompanyPixConfig, PIX_KEY_TYPE_LABELS } from '../../lib/pix.ts';
 import { PixPaymentCard, PixPaymentModal } from '../PixPaymentCard.tsx';
 import { BrandImagePicker } from './BrandImagePicker.tsx';
+import { TableActionMenu } from './TableActionMenu.tsx';
 import type {
   BudgetComparisonRow,
   Company,
@@ -47,279 +51,9 @@ import type {
 } from '../../types.ts';
 
 // ============================================================
-// 1. CONTROLE FINANCEIRO (AP, AR, FLUXO DE CAIXA, DRE)
+// 1. CONTROLE FINANCEIRO PRO (AP/AR, TESOURARIA, PRÓ-LABORE, FOLHA, DRE)
 // ============================================================
-export const FinanceModule: React.FC<{ company: Company | null; tenantId: number }> = ({
-  company,
-  tenantId,
-}) => {
-  const [txs, setTxs] = useState<FinancialTransaction[]>([]);
-  const [summary, setSummary] = useState<any>(null);
-  const [filter, setFilter] = useState<'all' | 'receivable' | 'payable'>('all');
-  const [showForm, setShowForm] = useState(false);
-  const [pixTx, setPixTx] = useState<FinancialTransaction | null>(null);
-  const [form, setForm] = useState({
-    type: 'payable' as 'payable' | 'receivable',
-    category: 'Despesas Operacionais',
-    costCenter: 'Administrativo',
-    expenseNature: 'fixa',
-    description: '',
-    amount: 0,
-    dueDate: new Date().toISOString().slice(0, 10),
-    paymentMethod: 'PIX',
-    status: 'pending',
-  });
-
-  const load = async () => {
-    const res = await authFetch('/api/finance', { headers: { 'x-tenant-id': String(tenantId) } });
-    if (res.ok) {
-      const json = await res.json();
-      setTxs(json.transactions || []);
-      setSummary(json.summary || null);
-    }
-  };
-
-  useEffect(() => {
-    load();
-  }, [tenantId]);
-
-  const handleCreate = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const res = await authFetch('/api/finance', {
-      method: 'POST',
-      headers: { 'x-tenant-id': String(tenantId) },
-      body: JSON.stringify(form),
-    });
-    if (res.ok) {
-      setShowForm(false);
-      setForm({ ...form, description: '', amount: 0 });
-      await load();
-    }
-  };
-
-  const markPaid = async (id: number) => {
-    const res = await authFetch(`/api/finance/${id}`, {
-      method: 'PATCH',
-      headers: { 'x-tenant-id': String(tenantId) },
-      body: JSON.stringify({ status: 'paid', reconciled: true }),
-    });
-    if (res.ok) await load();
-  };
-
-  const currency = company?.currency || 'BRL';
-  const filtered = txs.filter((t) => (filter === 'all' ? true : t.type === filter));
-
-  return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-bold text-zinc-900">Controle Financeiro & Fluxo de Caixa</h1>
-          <p className="text-sm text-zinc-500">
-            Contas a receber, contas a pagar, centros de custo, conciliação bancária e DRE vinculados aos pedidos.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={filtered.length === 0}
-            onClick={() =>
-              exportToExcel(
-                `financeiro-${new Date().toISOString().slice(0, 10)}`,
-                filtered.map((t) => ({
-                  Tipo: t.type === 'receivable' ? 'Receber' : 'Pagar',
-                  Descricao: t.description,
-                  Categoria: t.category,
-                  CentroCusto: t.costCenter,
-                  Vencimento: formatDate(t.dueDate),
-                  Valor: t.amount,
-                  Status: t.status === 'paid' ? 'Liquidado' : 'Pendente',
-                  FormaPagamento: t.paymentMethod,
-                })),
-              )
-            }
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3.5 py-2 text-xs font-medium text-zinc-800 hover:bg-zinc-50 cursor-pointer whitespace-nowrap disabled:opacity-50"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
-            Exportar Excel
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowForm(!showForm)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-4 h-4" />
-            Novo Lançamento
-          </button>
-        </div>
-      </div>
-
-      {summary && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          <div className="rounded-xl border border-zinc-200 bg-white p-4">
-            <p className="text-xs text-zinc-500">Saldo em Caixa (Liquidado)</p>
-            <p className="text-xl font-bold font-mono-num text-zinc-900 mt-1">
-              {formatCurrency(summary.balance, currency)}
-            </p>
-            <p className="text-xs text-zinc-500 mt-1 tabular-nums">
-              Entradas: {formatCurrency(summary.totalReceived, currency)} · Saídas:{' '}
-              {formatCurrency(summary.totalPaid, currency)}
-            </p>
-          </div>
-          <div className="rounded-xl border border-zinc-200 bg-white p-4">
-            <p className="text-xs text-zinc-500">Contas a Receber (Pendente)</p>
-            <p className="text-xl font-bold font-mono-num text-emerald-700 mt-1">
-              {formatCurrency(summary.pendingReceivable, currency)}
-            </p>
-            <p className="text-xs text-zinc-500 mt-1 tabular-nums">
-              Inadimplência: {formatCurrency(summary.overdueReceivable, currency)}
-            </p>
-          </div>
-          <div className="rounded-xl border border-zinc-200 bg-white p-4">
-            <p className="text-xs text-zinc-500">Contas a Pagar (Pendente)</p>
-            <p className="text-xl font-bold font-mono-num text-red-700 mt-1">
-              {formatCurrency(summary.pendingPayable, currency)}
-            </p>
-            <p className="text-xs text-zinc-500 mt-1">Fornecedores e despesas fixas</p>
-          </div>
-          <div className="rounded-xl border border-zinc-200 bg-white p-4">
-            <p className="text-xs text-zinc-500">Saldo Projetado</p>
-            <p className="text-xl font-bold font-mono-num text-zinc-900 mt-1">
-              {formatCurrency(summary.projectedBalance, currency)}
-            </p>
-            <p className="text-xs text-zinc-500 mt-1">Caixa atual + a receber − a pagar</p>
-          </div>
-        </div>
-      )}
-
-      {showForm && (
-        <form onSubmit={handleCreate} className="rounded-xl border border-zinc-200 bg-white p-5 grid grid-cols-1 md:grid-cols-4 gap-3">
-          <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as any })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm bg-white">
-            <option value="payable">Conta a Pagar (Despesa)</option>
-            <option value="receivable">Conta a Receber (Receita)</option>
-          </select>
-          <input required placeholder="Descrição *" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} className="md:col-span-2 rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
-          <input type="number" step="0.01" required placeholder="Valor (R$) *" value={form.amount} onChange={(e) => setForm({ ...form, amount: Number(e.target.value) })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-mono-num" />
-          <input placeholder="Categoria (Plano de Contas)" value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
-          <input placeholder="Centro de Custo" value={form.costCenter} onChange={(e) => setForm({ ...form, costCenter: e.target.value })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
-          <input type="date" required value={form.dueDate} onChange={(e) => setForm({ ...form, dueDate: e.target.value })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
-          <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm bg-white">
-            <option value="pending">Pendente</option>
-            <option value="paid">Liquidado / Pago</option>
-          </select>
-          <div className="md:col-span-4 flex justify-end gap-2">
-            <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2 text-xs text-zinc-600 cursor-pointer">Cancelar</button>
-            <button type="submit" className="rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white cursor-pointer">Registrar Lançamento</button>
-          </div>
-        </form>
-      )}
-
-      <div className="inline-flex items-center p-1 bg-zinc-100 rounded-lg border border-zinc-200/80">
-        {(
-          [
-            ['all', 'Todos os Lançamentos'],
-            ['receivable', 'Contas a Receber'],
-            ['payable', 'Contas a Pagar'],
-          ] as const
-        ).map(([k, label]) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => setFilter(k)}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-              filter === k ? 'bg-white text-zinc-900 shadow-xs' : 'text-zinc-600'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      <div className="rounded-xl border border-zinc-200 bg-white overflow-x-auto">
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="border-b border-zinc-100 text-[11px] font-semibold text-zinc-500 uppercase">
-              <th className="py-3 px-4">Vencimento</th>
-              <th className="py-3 px-4">Descrição · Origem</th>
-              <th className="py-3 px-4">Plano / Centro</th>
-              <th className="py-3 px-4">Situação</th>
-              <th className="py-3 px-4 text-right">Valor</th>
-              <th className="py-3 px-4 text-right">Baixa</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-zinc-100 text-sm">
-            {filtered.map((t) => (
-              <tr key={t.id}>
-                <td className="py-3 px-4 text-xs font-mono-num text-zinc-600">{formatDate(t.dueDate)}</td>
-                <td className="py-3 px-4">
-                  <p className="font-medium text-zinc-900">{t.description}</p>
-                  <p className="text-xs text-zinc-500">
-                    {t.paymentMethod} {t.totalInstallments > 1 ? `· Parcela ${t.installmentNumber}/${t.totalInstallments}` : ''} · {t.reconciled ? 'Conciliado' : 'Não conciliado'}
-                  </p>
-                </td>
-                <td className="py-3 px-4 text-xs text-zinc-600">
-                  {t.category} · {t.costCenter}
-                </td>
-                <td className="py-3 px-4 text-xs font-medium">
-                  {t.status === 'paid' ? (
-                    <span className="text-emerald-700">Liquidado</span>
-                  ) : t.computedStatus === 'overdue' ? (
-                    <span className="text-red-700">Vencido</span>
-                  ) : (
-                    <span className="text-amber-700">Pendente</span>
-                  )}
-                </td>
-                <td
-                  className={`py-3 px-4 text-right font-mono-num font-semibold ${
-                    t.type === 'receivable' ? 'text-emerald-700' : 'text-red-700'
-                  }`}
-                >
-                  {t.type === 'receivable' ? '+' : '-'} {formatCurrency(t.amount, currency)}
-                </td>
-                <td className="py-3 px-4 text-right">
-                  {t.status !== 'paid' && (
-                    <div className="inline-flex items-center justify-end gap-3">
-                      {t.type === 'receivable' && (
-                        <button
-                          type="button"
-                          onClick={() => setPixTx(t)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 hover:text-emerald-900 cursor-pointer"
-                          title="Gerar cobrança PIX com valor e dados completos"
-                        >
-                          <QrCode className="w-3.5 h-3.5" />
-                          PIX
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => markPaid(t.id)}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-zinc-700 hover:text-zinc-900 underline cursor-pointer"
-                      >
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        Liquidar
-                      </button>
-                    </div>
-                  )}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      {pixTx && (
-        <PixPaymentModal
-          company={company}
-          amount={Math.max(0, Number(pixTx.amount || 0) - Number(pixTx.paidAmount || 0))}
-          referenceCode={`FIN${pixTx.id}`}
-          description={pixTx.description}
-          title="Cobrança PIX — Conta a Receber"
-          subtitle={`Lançamento #${pixTx.id} · Vencimento ${formatDate(pixTx.dueDate)}`}
-          onClose={() => setPixTx(null)}
-        />
-      )}
-    </div>
-  );
-};
+export { FinanceModulePro as FinanceModule } from './FinanceModulePro.tsx';
 
 // ============================================================
 // 2. PLANEJAMENTO ORÇAMENTÁRIO (ORÇADO VS REALIZADO)
@@ -372,15 +106,17 @@ export const BudgetPlanningModule: React.FC<{ company: Company | null; tenantId:
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-zinc-900">Planejamento Orçamentário</h1>
-          <p className="text-sm text-zinc-500">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+            Planejamento Orçamentário
+          </h1>
+          <p className="text-sm text-slate-500 mt-0.5">
             Defina metas mensais/anuais de faturamento, despesas e lucro comparadas aos valores realizados do banco.
           </p>
         </div>
         <select
           value={year}
           onChange={(e) => setYear(Number(e.target.value))}
-          className="rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-mono-num"
+          className="rounded-xl border border-slate-200/90 bg-white/90 px-3 py-2 text-sm font-mono-num text-slate-800"
         >
           {[year - 1, year, year + 1].map((y) => (
             <option key={y} value={y}>
@@ -391,29 +127,29 @@ export const BudgetPlanningModule: React.FC<{ company: Company | null; tenantId:
       </div>
 
       {msg && (
-        <div className="rounded-lg border border-zinc-200 bg-white px-4 py-2.5 text-xs font-medium text-zinc-800">
+        <div className="rounded-xl border border-slate-200/80 bg-white/90 px-4 py-2.5 text-xs font-medium text-slate-800 shadow-xs">
           {msg}
         </div>
       )}
 
       {/* Orçado vs Realizado Chart */}
-      <div className="rounded-xl border border-zinc-200 bg-white p-5">
-        <h2 className="text-sm font-semibold text-zinc-900 mb-4">
+      <div className="rounded-2xl erp-glass-card p-5">
+        <h2 className="font-display text-sm font-bold text-slate-900 mb-4">
           Receita Prevista vs Receita Efetiva ({year})
         </h2>
         <div className="h-64 w-full">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={rows}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#e4e4e7" />
-              <XAxis dataKey="monthLabel" tick={{ fontSize: 11, fill: '#71717a' }} />
-              <YAxis tick={{ fontSize: 11, fill: '#71717a' }} />
+              <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+              <XAxis dataKey="monthLabel" tick={{ fontSize: 11, fill: '#64748b' }} />
+              <YAxis tick={{ fontSize: 11, fill: '#64748b' }} />
               <Tooltip formatter={(v: any) => formatCurrency(Number(v), currency)} />
               <Legend wrapperStyle={{ fontSize: 12 }} />
-              <Bar dataKey="targetRevenue" name="Receita Orçada" fill="#a1a1aa" radius={[4, 4, 0, 0]} />
+              <Bar dataKey="targetRevenue" name="Receita Orçada" fill="#94a3b8" radius={[4, 4, 0, 0]} />
               <Bar
                 dataKey="actualRevenue"
                 name="Receita Realizada"
-                fill={company?.primaryColor || '#1D4ED8'}
+                fill={company?.primaryColor || '#7C3AED'}
                 radius={[4, 4, 0, 0]}
               />
             </BarChart>
@@ -422,15 +158,15 @@ export const BudgetPlanningModule: React.FC<{ company: Company | null; tenantId:
       </div>
 
       {/* Editor for Monthly Targets */}
-      <form onSubmit={handleSaveTarget} className="rounded-xl border border-zinc-200 bg-white p-5 space-y-4">
-        <h2 className="text-sm font-semibold text-zinc-900">Definir / Atualizar Meta Mensal</h2>
+      <form onSubmit={handleSaveTarget} className="rounded-2xl erp-glass-card p-5 space-y-4">
+        <h2 className="font-display text-sm font-bold text-slate-900">Definir / Atualizar Meta Mensal</h2>
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
           <div>
-            <label className="block text-[11px] text-zinc-500 mb-1">Mês</label>
+            <label className="block text-[11px] text-slate-500 mb-1">Mês</label>
             <select
               value={editMonth}
               onChange={(e) => setEditMonth(Number(e.target.value))}
-              className="w-full rounded-lg border border-zinc-300 px-2.5 py-1.5 text-sm bg-white"
+              className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm bg-white"
             >
               {rows.map((r) => (
                 <option key={r.month} value={r.month}>
@@ -448,12 +184,12 @@ export const BudgetPlanningModule: React.FC<{ company: Company | null; tenantId:
             ['targetCashFlow', 'Fluxo de Caixa'],
           ].map(([k, label]) => (
             <div key={k}>
-              <label className="block text-[11px] text-zinc-500 mb-1">{label}</label>
+              <label className="block text-[11px] text-slate-500 mb-1">{label}</label>
               <input
                 type="number"
                 value={(targetForm as any)[k]}
                 onChange={(e) => setTargetForm({ ...targetForm, [k]: Number(e.target.value) })}
-                className="w-full rounded-lg border border-zinc-300 px-2.5 py-1.5 text-sm font-mono-num"
+                className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 text-sm font-mono-num"
               />
             </div>
           ))}
@@ -461,7 +197,7 @@ export const BudgetPlanningModule: React.FC<{ company: Company | null; tenantId:
         <div className="flex justify-end">
           <button
             type="submit"
-            className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-medium text-white cursor-pointer"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer"
           >
             <Save className="w-3.5 h-3.5" />
             Salvar Meta do Mês
@@ -470,10 +206,10 @@ export const BudgetPlanningModule: React.FC<{ company: Company | null; tenantId:
       </form>
 
       {/* Comparison Table */}
-      <div className="rounded-xl border border-zinc-200 bg-white overflow-x-auto">
+      <div className="rounded-2xl erp-glass-card overflow-x-auto">
         <table className="w-full text-left border-collapse">
           <thead>
-            <tr className="border-b border-zinc-100 text-[11px] font-semibold text-zinc-500 uppercase">
+            <tr className="border-b border-slate-200/70 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
               <th className="py-3 px-4">Mês</th>
               <th className="py-3 px-4 text-right">Receita Orç.</th>
               <th className="py-3 px-4 text-right">Receita Real.</th>
@@ -482,13 +218,13 @@ export const BudgetPlanningModule: React.FC<{ company: Company | null; tenantId:
               <th className="py-3 px-4 text-right">Lucro Real.</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-zinc-100 text-sm font-mono-num">
+          <tbody className="divide-y divide-slate-200/60 text-sm font-mono-num">
             {rows.map((r) => (
-              <tr key={r.month}>
-                <td className="py-2.5 px-4 font-sans font-medium text-zinc-900 capitalize">{r.monthLabel}</td>
-                <td className="py-2.5 px-4 text-right text-zinc-500">{formatCurrency(r.targetRevenue, currency)}</td>
-                <td className="py-2.5 px-4 text-right font-semibold text-zinc-900">{formatCurrency(r.actualRevenue, currency)}</td>
-                <td className="py-2.5 px-4 text-right text-zinc-500">{formatCurrency(r.targetExpenses, currency)}</td>
+              <tr key={r.month} className="hover:bg-slate-50/70 transition-colors">
+                <td className="py-2.5 px-4 font-sans font-medium text-slate-900 capitalize">{r.monthLabel}</td>
+                <td className="py-2.5 px-4 text-right text-slate-500">{formatCurrency(r.targetRevenue, currency)}</td>
+                <td className="py-2.5 px-4 text-right font-semibold text-slate-900">{formatCurrency(r.actualRevenue, currency)}</td>
+                <td className="py-2.5 px-4 text-right text-slate-500">{formatCurrency(r.targetExpenses, currency)}</td>
                 <td className="py-2.5 px-4 text-right text-red-700">{formatCurrency(r.actualExpenses, currency)}</td>
                 <td className={`py-2.5 px-4 text-right font-semibold ${r.actualProfit >= 0 ? 'text-emerald-700' : 'text-red-700'}`}>
                   {formatCurrency(r.actualProfit, currency)}
@@ -562,7 +298,7 @@ export const ReportsModule: React.FC<{ company: Company | null; tenantId: number
               onClick={() =>
                 generateReportPdf(company, report.title, periodLabel, report.columns, report.rows)
               }
-              className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-slate-800 shadow-xs cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-3.5 py-2 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer"
             >
               <FileDown className="w-4 h-4" />
               Exportar Relatório PDF
@@ -570,9 +306,9 @@ export const ReportsModule: React.FC<{ company: Company | null; tenantId: number
             <button
               type="button"
               onClick={() => exportToExcel(`relatorio-${reportType}`, report.rows)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-white/90 bg-white/80 backdrop-blur-md px-3.5 py-2 text-xs font-semibold text-slate-800 hover:bg-white shadow-xs cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/85 backdrop-blur-md px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-white shadow-xs transition-colors cursor-pointer"
             >
-              <FileSpreadsheet className="w-4 h-4" />
+              <FileSpreadsheet className="w-4 h-4 text-emerald-700" />
               Exportar Excel (.xls)
             </button>
           </div>
@@ -606,7 +342,7 @@ export const ReportsModule: React.FC<{ company: Company | null; tenantId: number
           <input type="date" value={from} onChange={(e) => setFrom(e.target.value)} className="rounded-xl border border-slate-200 bg-white/90 px-2.5 py-1.5 text-xs" />
           <span className="text-xs text-slate-400">a</span>
           <input type="date" value={to} onChange={(e) => setTo(e.target.value)} className="rounded-xl border border-slate-200 bg-white/90 px-2.5 py-1.5 text-xs" />
-          <button type="button" onClick={() => loadReport()} className="rounded-xl bg-slate-900 px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer">
+          <button type="button" onClick={() => loadReport()} className="rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer">
             Filtrar
           </button>
         </div>
@@ -656,28 +392,46 @@ export const ReportsModule: React.FC<{ company: Company | null; tenantId: number
                     <td className="py-3 px-4 text-right font-mono-num font-bold text-slate-900">
                       {formatCurrency(o.total, company?.currency)}
                     </td>
-                    <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void generateOrderPdf(company, o);
-                        }}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 hover:bg-slate-900 hover:text-white transition-colors cursor-pointer"
-                      >
-                        <FileDown className="w-3.5 h-3.5" />
-                        Pedido Oficial (PDF)
-                      </button>
-                      {o.paymentStatus === 'confirmed' && (
-                        <button
-                          type="button"
-                          onClick={() => generateSalesReceiptPdf(company, o)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 px-2.5 py-1.5 text-[11px] font-semibold text-white transition-colors cursor-pointer"
-                          title="Nota no padrão de nota fiscal — sinalizada sem valor fiscal"
-                        >
-                          <ReceiptText className="w-3.5 h-3.5" />
-                          Nota de Venda (Não Fiscal)
-                        </button>
-                      )}
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center justify-end gap-1.5">
+                        {o.paymentStatus === 'confirmed' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => generateSalesReceiptPdf(company, o)}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 hover:bg-emerald-800 px-3 py-1.5 text-[11px] font-semibold text-white transition-colors cursor-pointer"
+                              title="Nota no padrão de nota fiscal — sinalizada sem valor fiscal"
+                            >
+                              <ReceiptText className="w-3.5 h-3.5" />
+                              Nota de Venda
+                            </button>
+                            <TableActionMenu
+                              ariaLabel={`Mais documentos do pedido ${o.orderNumber}`}
+                              items={[
+                                {
+                                  key: 'order-pdf',
+                                  label: 'Pedido Oficial (PDF)',
+                                  icon: <FileDown className="w-3.5 h-3.5" />,
+                                  onClick: () => {
+                                    void generateOrderPdf(company, o);
+                                  },
+                                },
+                              ]}
+                            />
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void generateOrderPdf(company, o);
+                            }}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200/90 dark:border-slate-700 bg-white/90 dark:bg-slate-800/90 px-2.5 py-1.5 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+                          >
+                            <FileDown className="w-3.5 h-3.5" />
+                            Pedido Oficial
+                          </button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -865,15 +619,17 @@ export const CompanySettingsModule: React.FC<{
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-zinc-900">Empresa, PIX & Identidade Visual</h1>
-          <p className="text-sm text-zinc-500">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+            Empresa, PIX & Identidade Visual
+          </h1>
+          <p className="text-sm text-slate-500 mt-0.5">
             Logotipo, dados fiscais, configuração central do PIX e cores aplicados automaticamente na Loja Virtual, Portal do Cliente, Financeiro e documentos PDF.
           </p>
         </div>
         <button
           type="button"
           onClick={() => handleDemoAction('clear')}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 cursor-pointer"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200/90 bg-white/85 px-3.5 py-2 text-xs font-semibold text-slate-700 hover:bg-white shadow-xs transition-colors cursor-pointer"
         >
           <Trash2 className="w-3.5 h-3.5" />
           Limpar Movimentações de Exemplo
@@ -881,14 +637,14 @@ export const CompanySettingsModule: React.FC<{
       </div>
 
       {msg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
           {msg}
         </div>
       )}
 
       {/* Identificação SaaS Isolada do Banco */}
       {company && (
-        <div className="rounded-xl erp-glass-card px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="rounded-2xl erp-glass-card px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 text-white px-2.5 py-1 font-mono-num font-bold">
               ID SaaS #{company.id}
@@ -920,12 +676,12 @@ export const CompanySettingsModule: React.FC<{
 
       <form onSubmit={handleSave} className="space-y-6">
         {/* Bloco 1: Logotipo da Empresa & Ícone do Sistema (PC, Android e iOS) */}
-        <div className="rounded-xl border border-zinc-200 bg-white p-6 space-y-4">
+        <div className="rounded-2xl erp-glass-card p-6 space-y-4">
           <div>
-            <h2 className="text-sm font-semibold text-zinc-900">
+            <h2 className="font-display text-sm font-bold text-slate-900">
               Logotipo da Empresa & Ícone do Sistema (Navegador, PC, Android e iOS)
             </h2>
-            <p className="text-xs text-zinc-500 mt-0.5">
+            <p className="text-xs text-slate-500 mt-0.5">
               Carregue imagens diretamente do seu computador ou informe um link da web. O ícone escolhido é aplicado automaticamente na aba do navegador e na instalação do aplicativo.
             </p>
           </div>
@@ -950,10 +706,10 @@ export const CompanySettingsModule: React.FC<{
         </div>
 
         {/* Bloco 2: Dados Cadastrais & Identidade */}
-        <div className="rounded-xl border border-zinc-200 bg-white p-6 space-y-5">
+        <div className="rounded-2xl erp-glass-card p-6 space-y-5">
           <div>
-            <h2 className="text-sm font-semibold text-zinc-900">Dados Cadastrais, Fiscais & Marca</h2>
-            <p className="text-xs text-zinc-500 mt-0.5">
+            <h2 className="font-display text-sm font-bold text-slate-900">Dados Cadastrais, Fiscais & Marca</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
               Informações institucionais exibidas no cabeçalho da loja, orçamentos, pedidos e relatórios.
             </p>
           </div>
@@ -1039,14 +795,14 @@ export const CompanySettingsModule: React.FC<{
         </div>
 
         {/* Bloco 3: Redes Sociais & Canais do Fale Conosco / SAC */}
-        <div className="rounded-xl border border-zinc-200 bg-white p-6 space-y-5">
-          <div className="flex items-start gap-2.5 border-b border-zinc-100 pb-4">
-            <Share2 className="w-5 h-5 text-indigo-600 mt-0.5 shrink-0" />
+        <div className="rounded-2xl erp-glass-card p-6 space-y-5">
+          <div className="flex items-start gap-2.5 border-b border-slate-200/70 pb-4">
+            <Share2 className="w-5 h-5 text-[var(--theme-accent)] mt-0.5 shrink-0" />
             <div>
-              <h2 className="text-sm font-semibold text-zinc-900">
+              <h2 className="font-display text-sm font-bold text-slate-900">
                 Redes Sociais & Canais de Atendimento (Fale Conosco / SAC)
               </h2>
-              <p className="text-xs text-zinc-500 mt-0.5">
+              <p className="text-xs text-slate-500 mt-0.5">
                 Informe os links (ou @usuário) das principais redes sociais da empresa. Junto com o WhatsApp e o E-mail Comercial cadastrados acima, eles aparecem automaticamente com link direto no Fale Conosco / SAC da Loja Virtual.
               </p>
             </div>
@@ -1120,15 +876,15 @@ export const CompanySettingsModule: React.FC<{
         </div>
 
         {/* Bloco 4: Área Dedicada de Configuração do PIX */}
-        <div className="rounded-xl border border-zinc-200 bg-white p-6 space-y-5">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-zinc-100 pb-4">
+        <div className="rounded-2xl erp-glass-card p-6 space-y-5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-200/70 pb-4">
             <div className="flex items-start gap-2.5">
               <QrCode className="w-5 h-5 text-emerald-700 mt-0.5 shrink-0" />
               <div>
-                <h2 className="text-sm font-semibold text-zinc-900">
+                <h2 className="font-display text-sm font-bold text-slate-900">
                   Área de Configuração do PIX (Recebimento Automático)
                 </h2>
-                <p className="text-xs text-zinc-500 mt-0.5">
+                <p className="text-xs text-slate-500 mt-0.5">
                   Estes dados serão usados automaticamente em todas as cobranças da plataforma (Checkout da Loja, Portal do Cliente, Pedidos, Orçamentos, Contas a Receber e PDFs) já com valor exato, recebedor, cidade, identificador e CRC16 oficial do Banco Central.
                 </p>
               </div>
@@ -1262,7 +1018,7 @@ export const CompanySettingsModule: React.FC<{
         </div>
 
         <div className="flex justify-end">
-          <button type="submit" disabled={saving} className="inline-flex items-center gap-2 rounded-lg bg-zinc-900 px-5 py-2.5 text-xs font-semibold text-white hover:bg-zinc-800 cursor-pointer">
+          <button type="submit" disabled={saving} className="inline-flex items-center gap-2 rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-5 py-2.5 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer disabled:opacity-50">
             <Save className="w-4 h-4" />
             {saving ? 'Salvando...' : 'Salvar Configurações da Empresa e PIX'}
           </button>
@@ -1466,8 +1222,10 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-zinc-900">Usuários, Permissões & Auditoria</h1>
-          <p className="text-sm text-zinc-500">
+          <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+            Usuários, Permissões & Auditoria
+          </h1>
+          <p className="text-sm text-slate-500 mt-0.5">
             Cadastre usuários com login e senha próprios, defina o cargo e personalize exatamente quais módulos cada colaborador pode acessar.
           </p>
         </div>
@@ -1478,7 +1236,7 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
             setErrMsg('');
             setMsg('');
           }}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
+          className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer whitespace-nowrap"
         >
           <Plus className="w-4 h-4" />
           Cadastrar Novo Usuário
@@ -1486,22 +1244,22 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
       </div>
 
       {msg && (
-        <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs font-medium text-emerald-900">
           {msg}
         </div>
       )}
       {errMsg && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
+        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-medium text-red-700">
           {errMsg}
         </div>
       )}
 
       {/* Formulário de Cadastro de Novo Usuário */}
       {showCreateForm && (
-        <form onSubmit={handleCreateUser} className="rounded-xl border border-zinc-200 bg-white p-5 space-y-5">
-          <div className="flex items-center justify-between border-b border-zinc-100 pb-3">
-            <h2 className="text-sm font-semibold text-zinc-900">Novo Usuário do Sistema</h2>
-            <span className="text-xs text-zinc-500">Login direto por usuário e senha (sem vínculo com e-mail)</span>
+        <form onSubmit={handleCreateUser} className="rounded-2xl erp-glass-card p-5 space-y-5">
+          <div className="flex items-center justify-between border-b border-slate-200/70 pb-3">
+            <h2 className="font-display text-sm font-bold text-slate-900">Novo Usuário do Sistema</h2>
+            <span className="text-xs text-slate-500">Login direto por usuário e senha (sem vínculo com e-mail)</span>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
@@ -1606,15 +1364,15 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
                       key={mod.id}
                       className={`flex items-center gap-2 rounded-lg border px-2.5 py-2 text-xs cursor-pointer transition-colors ${
                         checked
-                          ? 'border-zinc-900 bg-zinc-900/5 text-zinc-900 font-medium'
-                          : 'border-zinc-200 bg-white text-zinc-600'
+                          ? 'border-[var(--theme-accent)] bg-[var(--theme-accent)]/8 text-slate-900 font-medium'
+                          : 'border-slate-200 bg-white text-slate-600'
                       }`}
                     >
                       <input
                         type="checkbox"
                         checked={checked}
                         onChange={() => toggleCreatePermission(mod.id)}
-                        className="accent-zinc-900"
+                        className="accent-[var(--theme-accent)]"
                       />
                       <span className="truncate">{mod.label}</span>
                     </label>
@@ -1628,13 +1386,13 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
             <button
               type="button"
               onClick={() => setShowCreateForm(false)}
-              className="px-4 py-2 text-xs text-zinc-600 cursor-pointer"
+              className="px-4 py-2 text-xs text-slate-600 cursor-pointer"
             >
               Cancelar
             </button>
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-5 py-2 text-xs font-semibold text-white hover:bg-zinc-800 cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-5 py-2 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer"
             >
               <Save className="w-3.5 h-3.5" />
               Salvar Usuário
@@ -1644,14 +1402,14 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
       )}
 
       {/* Tabela de Usuários Cadastrados */}
-      <div className="rounded-xl border border-zinc-200 bg-white overflow-x-auto">
-        <div className="px-4 py-3 border-b border-zinc-100 flex items-center gap-2 text-xs font-semibold text-zinc-800">
-          <ShieldCheck className="w-4 h-4" />
+      <div className="rounded-2xl erp-glass-card overflow-x-auto">
+        <div className="px-5 py-3.5 border-b border-slate-200/70 flex items-center gap-2 text-xs font-semibold text-slate-800">
+          <ShieldCheck className="w-4 h-4 text-[var(--theme-accent)]" />
           Usuários e Permissões Cadastrados ({usersList.length})
         </div>
         <table className="w-full text-left border-collapse">
           <thead>
-            <tr className="border-b border-zinc-100 text-[11px] font-semibold text-zinc-500 uppercase">
+            <tr className="border-b border-slate-200/70 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
               <th className="py-3 px-4">Nome</th>
               <th className="py-3 px-4">Usuário (Login)</th>
               <th className="py-3 px-4">Nível / Perfil</th>
@@ -1660,7 +1418,7 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
               <th className="py-3 px-4 text-right">Ações</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-zinc-100 text-sm">
+          <tbody className="divide-y divide-slate-200/60 text-sm">
             {usersList.map((u) => {
               const perms = parseUserPerms(u);
               const isEditing = editingUserId === u.id;
@@ -1668,11 +1426,11 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
 
               return (
                 <React.Fragment key={u.id}>
-                  <tr>
-                    <td className="py-3 px-4 font-medium text-zinc-900">{u.name || u.username}</td>
-                    <td className="py-3 px-4 text-xs font-mono-num text-zinc-700">{u.username}</td>
-                    <td className="py-3 px-4 text-xs text-zinc-700">{ROLE_LABELS[u.role] || u.role}</td>
-                    <td className="py-3 px-4 text-xs font-mono-num text-zinc-600">
+                  <tr className="hover:bg-slate-50/70 transition-colors">
+                    <td className="py-3 px-4 font-medium text-slate-900">{u.name || u.username}</td>
+                    <td className="py-3 px-4 text-xs font-mono-num text-slate-700">{u.username}</td>
+                    <td className="py-3 px-4 text-xs text-slate-700">{ROLE_LABELS[u.role] || u.role}</td>
+                    <td className="py-3 px-4 text-xs font-mono-num text-slate-600">
                       {u.role === 'super_admin'
                         ? 'Todos + SaaS'
                         : u.role === 'cliente'
@@ -1689,7 +1447,7 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
                         <button
                           type="button"
                           onClick={() => (isEditing ? setEditingUserId(null) : startEdit(u))}
-                          className="text-xs font-semibold text-zinc-800 hover:underline cursor-pointer"
+                          className="inline-flex items-center rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
                         >
                           {isEditing ? 'Fechar' : 'Editar Permissões / Senha'}
                         </button>
@@ -1769,17 +1527,17 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
                                   return (
                                     <label
                                       key={mod.id}
-                                      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs cursor-pointer ${
+                                      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs cursor-pointer transition-colors ${
                                         checked
-                                          ? 'border-zinc-900 bg-white text-zinc-900 font-medium'
-                                          : 'border-zinc-200 bg-white/60 text-zinc-500'
+                                          ? 'border-[var(--theme-accent)] bg-white text-slate-900 font-medium'
+                                          : 'border-slate-200 bg-white/60 text-slate-500'
                                       }`}
                                     >
                                       <input
                                         type="checkbox"
                                         checked={checked}
                                         onChange={() => toggleEditPermission(mod.id)}
-                                        className="accent-zinc-900"
+                                        className="accent-[var(--theme-accent)]"
                                       />
                                       <span className="truncate">{mod.label}</span>
                                     </label>
@@ -1793,14 +1551,14 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
                             <button
                               type="button"
                               onClick={() => setEditingUserId(null)}
-                              className="px-3 py-1.5 text-xs text-zinc-600 cursor-pointer"
+                              className="px-3 py-1.5 text-xs text-slate-600 cursor-pointer"
                             >
                               Cancelar
                             </button>
                             <button
                               type="button"
                               onClick={() => saveEdit(u.id)}
-                              className="inline-flex items-center gap-1.5 rounded-lg bg-zinc-900 px-4 py-1.5 text-xs font-semibold text-white cursor-pointer"
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-4 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer"
                             >
                               <Save className="w-3.5 h-3.5" />
                               Salvar Alterações
@@ -1817,26 +1575,26 @@ export const SecurityAndUsersModule: React.FC<{ tenantId: number; currentUser?: 
         </table>
       </div>
 
-      <div className="rounded-xl border border-zinc-200 bg-white overflow-x-auto">
-        <div className="px-4 py-3 border-b border-zinc-100 text-xs font-semibold text-zinc-800">
+      <div className="rounded-2xl erp-glass-card overflow-x-auto">
+        <div className="px-5 py-3.5 border-b border-slate-200/70 text-xs font-semibold text-slate-800">
           Registro de Auditoria Recente
         </div>
         <table className="w-full text-left border-collapse">
           <thead>
-            <tr className="border-b border-zinc-100 text-[11px] font-semibold text-zinc-500 uppercase">
+            <tr className="border-b border-slate-200/70 text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
               <th className="py-2.5 px-4">Data</th>
               <th className="py-2.5 px-4">Usuário</th>
               <th className="py-2.5 px-4">Ação</th>
               <th className="py-2.5 px-4">Entidade</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-zinc-100 text-xs">
+          <tbody className="divide-y divide-slate-200/60 text-xs">
             {logs.map((l) => (
-              <tr key={l.id}>
-                <td className="py-2 px-4 font-mono-num text-zinc-500">{formatDate(l.createdAt)}</td>
-                <td className="py-2 px-4 text-zinc-800">{l.userEmail}</td>
-                <td className="py-2 px-4 font-mono-num font-medium text-zinc-900">{l.action}</td>
-                <td className="py-2 px-4 text-zinc-600">
+              <tr key={l.id} className="hover:bg-slate-50/70 transition-colors">
+                <td className="py-2 px-4 font-mono-num text-slate-500">{formatDate(l.createdAt)}</td>
+                <td className="py-2 px-4 text-slate-800">{l.userEmail}</td>
+                <td className="py-2 px-4 font-mono-num font-medium text-slate-900">{l.action}</td>
+                <td className="py-2 px-4 text-slate-600">
                   {l.entity} #{l.entityId}
                 </td>
               </tr>
@@ -1941,13 +1699,15 @@ export const SuperAdminSaasModule: React.FC<{
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold text-zinc-900">Painel Superadministrador (SaaS Multiempresa)</h1>
-        <p className="text-sm text-zinc-500">
+        <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
+          Painel Superadministrador (SaaS Multiempresa)
+        </h1>
+        <p className="text-sm text-slate-500 mt-0.5">
           Cadastre empresas contratantes já com seus dados de recebimento PIX, gerencie assinaturas e alterne o contexto isolado de ERP + Loja.
         </p>
       </div>
 
-      <form onSubmit={createCompany} className="rounded-xl border border-zinc-200 bg-white p-5 space-y-4">
+      <form onSubmit={createCompany} className="rounded-2xl erp-glass-card p-5 space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <input required placeholder="Razão Social da Contratante *" value={form.legalName} onChange={(e) => setForm({ ...form, legalName: e.target.value })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
           <input required placeholder="Nome Fantasia *" value={form.tradeName} onChange={(e) => setForm({ ...form, tradeName: e.target.value })} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm" />
@@ -2034,7 +1794,7 @@ export const SuperAdminSaasModule: React.FC<{
         </div>
 
         <div className="flex justify-end">
-          <button type="submit" className="rounded-lg bg-zinc-900 px-4 py-2 text-xs font-semibold text-white hover:bg-zinc-800 cursor-pointer">
+          <button type="submit" className="rounded-xl bg-[var(--theme-accent)] hover:bg-[var(--theme-accent-hover)] px-4 py-2 text-xs font-semibold text-white shadow-xs transition-colors cursor-pointer">
             + Provisionar Nova Empresa
           </button>
         </div>
@@ -2044,21 +1804,21 @@ export const SuperAdminSaasModule: React.FC<{
         {companies.map((c) => {
           const pix = getCompanyPixConfig(c);
           return (
-            <div key={c.id} className="rounded-xl border border-zinc-200 bg-white p-5 flex flex-col justify-between gap-4">
+            <div key={c.id} className="rounded-2xl erp-glass-card p-5 flex flex-col justify-between gap-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
                     <div className="flex items-center gap-2">
-                      <Building2 className="w-4 h-4 text-zinc-600 shrink-0" />
-                      <h3 className="text-base font-semibold text-zinc-900 truncate">{c.tradeName}</h3>
-                      <span className="rounded bg-zinc-900 px-1.5 py-0.5 text-[10px] font-mono-num font-bold text-white shrink-0">
+                      <Building2 className="w-4 h-4 text-slate-600 shrink-0" />
+                      <h3 className="font-display text-base font-bold text-slate-900 truncate">{c.tradeName}</h3>
+                      <span className="rounded-md bg-slate-900 px-1.5 py-0.5 text-[10px] font-mono-num font-bold text-white shrink-0">
                         ID #{c.id}
                       </span>
                     </div>
-                    <p className="text-xs text-zinc-500 mt-0.5 truncate">
+                    <p className="text-xs text-slate-500 mt-0.5 truncate">
                       {c.legalName} · {c.cnpj || 'CNPJ não informado'}
                     </p>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-zinc-600">
-                      <span className="font-mono-num truncate max-w-[260px] text-zinc-700" title={buildTenantUrl(c.id)}>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                      <span className="font-mono-num truncate max-w-[260px] text-slate-700" title={buildTenantUrl(c.id)}>
                         {buildTenantUrl(c.id)}
                       </span>
                       <button
@@ -2068,7 +1828,7 @@ export const SuperAdminSaasModule: React.FC<{
                           setCopiedCompanyId(c.id);
                           window.setTimeout(() => setCopiedCompanyId((prev) => (prev === c.id ? null : prev)), 2200);
                         }}
-                        className="inline-flex items-center gap-1 rounded border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-semibold text-zinc-700 hover:bg-zinc-100 cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
                       >
                         {copiedCompanyId === c.id ? (
                           <>
@@ -2081,18 +1841,18 @@ export const SuperAdminSaasModule: React.FC<{
                         )}
                       </button>
                     </div>
-                  <p className="text-xs text-zinc-600 mt-1">
+                  <p className="text-xs text-slate-600 mt-1">
                     Plano <strong>{c.plan}</strong> · Assinatura:{' '}
                     <span className={c.subscriptionStatus === 'active' ? 'text-emerald-700 font-medium' : 'text-red-700 font-medium'}>
                       {c.subscriptionStatus === 'active' ? 'Ativa' : 'Suspensa'}
                     </span>
                   </p>
-                  <p className="text-xs text-zinc-600 mt-1.5 flex items-center gap-1.5 truncate">
+                  <p className="text-xs text-slate-600 mt-1.5 flex items-center gap-1.5 truncate">
                     <QrCode className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                     {pix.pixKey ? (
                       <span className="truncate">
                         PIX ({PIX_KEY_TYPE_LABELS[pix.pixKeyType]}):{' '}
-                        <strong className="font-mono-num text-zinc-900">{pix.pixKey}</strong>
+                        <strong className="font-mono-num text-slate-900">{pix.pixKey}</strong>
                       </span>
                     ) : (
                       <span className="text-amber-700">PIX ainda não configurado</span>
@@ -2100,27 +1860,27 @@ export const SuperAdminSaasModule: React.FC<{
                   </p>
                 </div>
                 <span
-                  className="w-5 h-5 rounded border border-zinc-200 shrink-0"
+                  className="w-5 h-5 rounded-md border border-slate-200 shrink-0"
                   style={{ backgroundColor: c.primaryColor }}
                   title={`Cor da marca: ${c.primaryColor}`}
                 />
               </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-zinc-100">
+              <div className="flex items-center justify-between pt-3 border-t border-slate-200/60">
                 <button
                   type="button"
                   onClick={() => toggleStatus(c)}
-                  className="text-xs font-medium text-zinc-600 hover:text-zinc-900 underline cursor-pointer"
+                  className="rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
                 >
                   {c.subscriptionStatus === 'active' ? 'Suspender Assinatura' : 'Reativar Assinatura'}
                 </button>
                 <button
                   type="button"
                   onClick={() => onSwitchTenant(c.id)}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-medium cursor-pointer ${
+                  className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
                     activeTenantId === c.id
-                      ? 'bg-zinc-100 text-zinc-600'
-                      : 'bg-zinc-900 text-white hover:bg-zinc-800'
+                      ? 'bg-slate-100 text-slate-600'
+                      : 'bg-[var(--theme-accent)] text-white hover:bg-[var(--theme-accent-hover)] shadow-xs'
                   }`}
                 >
                   {activeTenantId === c.id ? 'Contexto Atual' : 'Acessar ERP & Loja'}

@@ -13,12 +13,12 @@ export const DEFAULT_HERO_SLIDES: HeroSlideConfig[] = [
     id: 'photo-lab',
     imageUrl: '/src/assets/images/hero_corporate_photo_studio_1797518853723.jpg',
     eyebrow: 'Laboratório Fotográfico & Gráfica Corporativa',
-    headline: 'OFERTAS',
-    subheadline: 'ATÉ 30% OFF EM RESTAURAÇÃO & REVELAÇÃO',
+    headline: 'Restauração & Revelação',
+    subheadline: 'Até 30% off em fotos profissionais e quadros fine art',
     description:
-      'Recuperação profissional de imagens antigas, fotos em alta definição e quadros fine art com aprovação digital online.',
-    primaryCta: { label: 'Comprar Agora', actionType: 'catalog', actionValue: 'promo' },
-    secondaryCta: { label: 'Ver Restauração', actionType: 'category', actionValue: 'Restauração' },
+      'Recuperação cuidadosa de imagens antigas, impressão em alta definição e quadros com aprovação digital online.',
+    primaryCta: { label: 'Ver Ofertas', actionType: 'catalog', actionValue: 'promo' },
+    secondaryCta: { label: 'Explorar Restauração', actionType: 'category', actionValue: 'Restauração' },
     theme: 'light-editorial',
     active: true,
   },
@@ -26,12 +26,12 @@ export const DEFAULT_HERO_SLIDES: HeroSlideConfig[] = [
     id: 'magnets-badges',
     imageUrl: '/src/assets/images/prod_photo_magnets_badges_1797518851342.jpg',
     eyebrow: 'Brindes & Materiais Fotográficos Sob Medida',
-    headline: 'ÍMÃS & BROCHES',
-    subheadline: 'PERSONALIZADOS PARA EMPRESAS E EVENTOS',
+    headline: 'Ímãs & Broches',
+    subheadline: 'Personalizados para marcas, eventos e lembranças',
     description:
-      'Ímãs de geladeira laminados, bottons e broches corporativos com corte preciso, brilho duradouro e entrega rápida.',
+      'Ímãs de geladeira laminados, bottons e broches corporativos com corte preciso, brilho duradouro e entrega ágil.',
     primaryCta: { label: 'Personalizar Agora', actionType: 'category', actionValue: 'Ímã' },
-    secondaryCta: { label: 'Explorar Catálogo', actionType: 'catalog', actionValue: '' },
+    secondaryCta: { label: 'Ver Catálogo', actionType: 'catalog', actionValue: '' },
     theme: 'dark-studio',
     active: true,
   },
@@ -39,11 +39,11 @@ export const DEFAULT_HERO_SLIDES: HeroSlideConfig[] = [
     id: 'corporate-kits',
     imageUrl: '/src/assets/images/prod_branding_kit_1797516752249.jpg',
     eyebrow: 'Cupom ARTE10 · 10% de Desconto + Frete Grátis acima de R$ 450',
-    headline: 'KITS GRÁFICOS',
-    subheadline: 'IDENTIDADE VISUAL & IMPRESSÃO PREMIUM',
+    headline: 'Kits Gráficos Premium',
+    subheadline: 'Identidade visual completa pronta para vender mais',
     description:
-      'Papelaria completa, cartões em verniz localizado, adesivos em vinil e artes digitais prontas para sua marca vender mais.',
-    primaryCta: { label: 'Ver Kits Gráficos', actionType: 'kits', actionValue: '' },
+      'Papelaria sob medida, cartões em verniz localizado, adesivos em vinil e artes digitais produzidos com acabamento editorial.',
+    primaryCta: { label: 'Conhecer Kits', actionType: 'kits', actionValue: '' },
     secondaryCta: { label: 'Todos os Produtos', actionType: 'catalog', actionValue: '' },
     theme: 'dark-studio',
     active: true,
@@ -88,7 +88,7 @@ interface StorefrontHeroSliderProps {
 export const StorefrontHeroSlider: React.FC<StorefrontHeroSliderProps> = ({
   onSlideAction,
   websiteConfig,
-  brandPrimary = '#E74C3C',
+  brandPrimary = '#7C3AED',
   compactPreview = false,
 }) => {
   const slides = useMemo(() => {
@@ -133,16 +133,16 @@ export const StorefrontHeroSlider: React.FC<StorefrontHeroSliderProps> = ({
       aria-label="Campanhas em destaque"
       onMouseEnter={() => setPaused(true)}
       onMouseLeave={() => setPaused(false)}
-      className={`relative w-full overflow-hidden bg-[#2B323C] select-none ${
+      className={`relative w-full overflow-hidden bg-slate-900 select-none ${
         compactPreview ? 'rounded-2xl border border-slate-200/80 shadow-md' : ''
       }`}
     >
       <div
         className={`relative w-full ${
-          compactPreview ? 'h-[280px] sm:h-[320px]' : 'h-[370px] sm:h-[440px] lg:h-[490px]'
+          compactPreview ? 'h-[260px] sm:h-[300px]' : 'h-[340px] sm:h-[385px] lg:h-[420px]'
         }`}
       >
-        {/* Background photography with configurable animation */}
+        {/* Vibrant background photography with balanced scrims (no grayscale washout) */}
         {slides.map((slide, idx) => {
           const isActive = idx === activeIndex;
           return (
@@ -157,30 +157,30 @@ export const StorefrontHeroSlider: React.FC<StorefrontHeroSliderProps> = ({
                 src={slide.imageUrl || DEFAULT_HERO_SLIDES[0].imageUrl}
                 alt={slide.headline || 'Banner'}
                 className={`w-full h-full object-cover ${
-                  slide.theme === 'light-editorial' ? 'grayscale-[35%] contrast-[0.92]' : ''
-                } ${isActive && animationStyle === 'kenburns' ? 'animate-hero-kenburns' : ''}`}
+                  isActive && animationStyle === 'kenburns' ? 'animate-hero-kenburns' : ''
+                }`}
               />
               {slide.theme === 'light-editorial' ? (
-                <div className="absolute inset-0 bg-gradient-to-b from-white/75 via-white/78 to-white/72" />
+                <div className="absolute inset-0 bg-gradient-to-r from-white/92 via-white/80 to-white/45" />
               ) : (
-                <div className="absolute inset-0 bg-gradient-to-r from-[#1B2028]/88 via-[#1B2028]/72 to-[#1B2028]/55" />
+                <div className="absolute inset-0 bg-gradient-to-r from-slate-950/88 via-slate-950/68 to-slate-950/35" />
               )}
             </div>
           );
         })}
 
-        {/* Centered Campaign Content */}
-        <div className="relative z-20 h-full max-w-7xl mx-auto px-6 sm:px-10 lg:px-14 flex items-center justify-center text-center">
+        {/* Editorial Left-Aligned Content (reveals vibrant imagery on the right) */}
+        <div className="relative z-20 h-full max-w-7xl mx-auto px-6 sm:px-10 lg:px-14 flex items-center">
           <div
             key={`${current.id}-${activeIndex}`}
-            className={`max-w-3xl mx-auto ${compactPreview ? 'space-y-2.5' : 'space-y-4 sm:space-y-5'} ${
+            className={`max-w-2xl ${compactPreview ? 'space-y-2' : 'space-y-3.5 sm:space-y-4'} ${
               animationStyle === 'none' ? '' : 'animate-store-fade-up'
             }`}
           >
             {current.eyebrow && (
               <p
-                className={`text-xs sm:text-sm font-semibold tracking-wide ${
-                  isLight ? 'text-[#2B323C]/80' : 'text-white/85'
+                className={`text-xs sm:text-sm font-medium ${
+                  isLight ? 'text-slate-600' : 'text-slate-300'
                 }`}
               >
                 {current.eyebrow}
@@ -188,20 +188,21 @@ export const StorefrontHeroSlider: React.FC<StorefrontHeroSliderProps> = ({
             )}
 
             <h1
-              className={`font-display font-extrabold tracking-tight leading-[0.95] [text-wrap:balance] ${
+              className={`font-display font-bold tracking-tight leading-[1.06] [text-wrap:balance] ${
                 compactPreview
-                  ? 'text-3xl sm:text-5xl'
-                  : 'text-5xl sm:text-7xl lg:text-[5.25rem]'
-              } ${isLight ? 'text-[#2B323C]' : 'text-white'}`}
+                  ? 'text-2xl sm:text-4xl'
+                  : 'text-3xl sm:text-5xl lg:text-[3.5rem]'
+              } ${isLight ? 'text-slate-950' : 'text-white'}`}
             >
-              {current.headline || 'SUA MARCA AQUI'}
+              {current.headline || 'Sua Marca em Destaque'}
             </h1>
 
             {current.subheadline && (
               <p
-                className={`font-display font-bold tracking-wide [text-wrap:balance] ${
-                  compactPreview ? 'text-sm sm:text-base' : 'text-base sm:text-xl lg:text-2xl'
-                } ${isLight ? 'text-[#2B323C]' : 'text-[#F5B041]'}`}
+                className={`font-display font-semibold [text-wrap:balance] ${
+                  compactPreview ? 'text-sm sm:text-base' : 'text-base sm:text-xl'
+                }`}
+                style={{ color: isLight ? brandPrimary : '#E2E8F0' }}
               >
                 {current.subheadline}
               </p>
@@ -209,22 +210,22 @@ export const StorefrontHeroSlider: React.FC<StorefrontHeroSliderProps> = ({
 
             {current.description && (
               <p
-                className={`max-w-xl mx-auto leading-relaxed ${
-                  compactPreview ? 'text-xs line-clamp-2' : 'text-sm sm:text-base'
-                } ${isLight ? 'text-zinc-700' : 'text-zinc-200'}`}
+                className={`max-w-xl leading-relaxed ${
+                  compactPreview ? 'text-xs line-clamp-2' : 'text-sm sm:text-[15px]'
+                } ${isLight ? 'text-slate-700' : 'text-slate-200/90'}`}
               >
                 {current.description}
               </p>
             )}
 
-            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+            <div className="flex flex-wrap items-center gap-3 pt-1">
               {current.primaryCta?.label && (
                 <button
                   type="button"
                   onClick={() => onSlideAction(mapCtaToAction(current.primaryCta))}
                   style={{ backgroundColor: brandPrimary }}
-                  className={`inline-flex items-center gap-2 rounded-[4px] hover:brightness-95 active:scale-[0.98] font-bold tracking-wider uppercase text-white shadow-md transition-all duration-150 cursor-pointer whitespace-nowrap ${
-                    compactPreview ? 'px-4 py-2 text-[11px]' : 'px-7 py-3.5 text-xs sm:text-sm'
+                  className={`inline-flex items-center gap-2 rounded-xl hover:brightness-95 active:scale-[0.98] font-semibold text-white shadow-md transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                    compactPreview ? 'px-4 py-2 text-xs' : 'px-6 py-3 text-xs sm:text-sm'
                   }`}
                 >
                   <span>{current.primaryCta.label}</span>
@@ -235,12 +236,12 @@ export const StorefrontHeroSlider: React.FC<StorefrontHeroSliderProps> = ({
                 <button
                   type="button"
                   onClick={() => onSlideAction(mapCtaToAction(current.secondaryCta))}
-                  className={`inline-flex items-center gap-2 rounded-[4px] border font-semibold transition-all duration-150 cursor-pointer whitespace-nowrap ${
-                    compactPreview ? 'px-4 py-2 text-[11px]' : 'px-6 py-3.5 text-xs sm:text-sm'
+                  className={`inline-flex items-center gap-2 rounded-xl border font-semibold transition-all duration-150 cursor-pointer whitespace-nowrap ${
+                    compactPreview ? 'px-4 py-2 text-xs' : 'px-5 py-3 text-xs sm:text-sm'
                   } ${
                     isLight
-                      ? 'border-[#2B323C]/30 bg-white/80 text-[#2B323C] hover:bg-[#2B323C] hover:text-white'
-                      : 'border-white/35 bg-white/10 text-white hover:bg-white hover:text-[#2B323C]'
+                      ? 'border-slate-300 bg-white/85 text-slate-800 hover:bg-slate-900 hover:border-slate-900 hover:text-white'
+                      : 'border-white/30 bg-white/10 backdrop-blur-xs text-white hover:bg-white hover:text-slate-900'
                   }`}
                 >
                   {current.secondaryCta.label}
@@ -250,14 +251,14 @@ export const StorefrontHeroSlider: React.FC<StorefrontHeroSliderProps> = ({
           </div>
         </div>
 
-        {/* Left / Right Carousel Arrows */}
+        {/* Subtle Carousel Controls */}
         {slides.length > 1 && (
           <>
             <button
               type="button"
               onClick={goPrev}
               aria-label="Slide anterior"
-              className="absolute left-3 sm:left-5 top-1/2 -translate-y-1/2 z-30 w-9 h-9 sm:w-11 sm:h-11 rounded-[4px] bg-[#2B323C]/70 hover:bg-[#111317] text-white flex items-center justify-center transition-colors duration-150 cursor-pointer"
+              className="hidden sm:flex absolute left-4 top-1/2 -translate-y-1/2 z-30 w-10 h-10 rounded-full bg-slate-950/45 hover:bg-slate-950/75 backdrop-blur-xs text-white items-center justify-center transition-colors duration-150 cursor-pointer"
             >
               <ChevronLeft className="w-5 h-5" />
             </button>
@@ -265,7 +266,7 @@ export const StorefrontHeroSlider: React.FC<StorefrontHeroSliderProps> = ({
               type="button"
               onClick={goNext}
               aria-label="Próximo slide"
-              className="absolute right-3 sm:right-5 top-1/2 -translate-y-1/2 z-30 w-9 h-9 sm:w-11 sm:h-11 rounded-[4px] bg-[#2B323C]/70 hover:bg-[#111317] text-white flex items-center justify-center transition-colors duration-150 cursor-pointer"
+              className="hidden sm:flex absolute right-4 top-1/2 -translate-y-1/2 z-30 w-10 h-10 rounded-full bg-slate-950/45 hover:bg-slate-950/75 backdrop-blur-xs text-white items-center justify-center transition-colors duration-150 cursor-pointer"
             >
               <ChevronRight className="w-5 h-5" />
             </button>
@@ -275,12 +276,12 @@ export const StorefrontHeroSlider: React.FC<StorefrontHeroSliderProps> = ({
               onClick={() => setPaused((p) => !p)}
               aria-label={paused ? 'Retomar carrossel' : 'Pausar carrossel'}
               title={paused ? 'Retomar carrossel' : 'Pausar carrossel'}
-              className="absolute top-4 right-4 z-30 w-9 h-9 rounded-full bg-[#2B323C]/65 hover:bg-[#2B323C] text-white flex items-center justify-center transition-colors cursor-pointer"
+              className="absolute top-4 right-4 z-30 w-9 h-9 rounded-full bg-slate-950/45 hover:bg-slate-950/75 backdrop-blur-xs text-white flex items-center justify-center transition-colors cursor-pointer"
             >
               {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
             </button>
 
-            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5">
+            <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2">
               {slides.map((s, idx) => (
                 <button
                   key={s.id || idx}
@@ -288,12 +289,12 @@ export const StorefrontHeroSlider: React.FC<StorefrontHeroSliderProps> = ({
                   onClick={() => setActiveIndex(idx)}
                   aria-label={`Ir para banner ${idx + 1}`}
                   style={idx === activeIndex ? { backgroundColor: brandPrimary } : undefined}
-                  className={`h-2.5 rounded-full transition-all duration-200 cursor-pointer ${
+                  className={`h-2 rounded-full transition-all duration-200 cursor-pointer ${
                     idx === activeIndex
                       ? 'w-7'
                       : isLight
-                        ? 'w-2.5 bg-[#2B323C]/30 hover:bg-[#2B323C]/60'
-                        : 'w-2.5 bg-white/45 hover:bg-white/80'
+                        ? 'w-2 bg-slate-900/25 hover:bg-slate-900/55'
+                        : 'w-2 bg-white/45 hover:bg-white/80'
                   }`}
                 />
               ))}
